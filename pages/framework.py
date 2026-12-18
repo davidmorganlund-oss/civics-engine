@@ -1,0 +1,423 @@
+"""The shared page builder for the Civics sites.
+
+Every site's pages are written by its own tools/pages/gen.py, which holds that
+state's words (guides, page text, the Spanish versions). This module holds
+everything else, so the three sites share one build and one look:
+
+  - the page head (security policy, analytics, share card, icons, fonts)
+  - the banner, the navigation and the footer, in English and Spanish
+  - the guide and Engage page templates
+  - the landmark labels, search tags (canonical, hreflang, structured data),
+    the sitemap, robots.txt and the page-not-found page
+
+Settings come from the site's state.yml (name, domain, state) and its
+`pages:` block (analytics ID, theme color, extra script hosts, nav).
+
+    from framework import Site
+    site = Site()                 # reads state.yml from the site repository
+    site.write("about.html", site.page(...))
+    site.finish()                 # landmarks, search tags, sitemap, 404
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(os.environ.get("CIVICS_SITE") or Path.cwd()).resolve()
+ENGINE = Path(__file__).resolve().parents[1]
+# Files every installed copy of the app keeps for offline use, where the site has them.
+SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/engage.html", "/legislature.html", "/legislature.js",
+         "/reps.html", "/reps.js", "/districts.js", "/privacy.html", "/about.html", "/coverage.html", "/coverage.js",
+         "/federal.html", "/federal.js", "/disaster.html", "/disaster.js", "/hearings.html", "/hearings.js",
+         "/local.js", "/es/", "/es/index.html", "/es/reps.html", "/es/engage.html", "/es/about.html",
+         "/es/privacy.html", "/fonts/inter-latin-400-normal.woff2", "/fonts/inter-latin-600-normal.woff2",
+         "/fonts/source-serif-4-latin-700-normal.woff2", "/fonts/barlow-condensed-latin-500-normal.woff2",
+         "/icon-192.png", "/barnone-phoenix.png", "/manifest.webmanifest", "/app-install.js", "/icon-512.png",
+         "/apple-touch-icon.png"]
+
+FONTS = ('<link rel="preload" href="{up}fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>\n'
+         '<link rel="preload" href="{up}fonts/source-serif-4-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>')
+REPORT = "admin@barnoneinc.org"
+
+# Navigation, in order. Each entry: key, page, English label, English short
+# label (phones), Spanish label, Spanish short label, whether a Spanish page
+# exists for it. A page a state doesn't have is left out (state.yml pages.nav).
+NAV = [
+    ("calendar", "index.html", "Community Calendar", "Calendar", "Calendario comunitario", "Calendario", True),
+    ("engage", "engage.html", "Engage", None, "Participe", None, True),
+    ("legislature", "legislature.html", "Legislature", None, "Legislatura (en inglés)", "Legislatura", False),
+    ("reps", "reps.html", "My representatives", "My reps", "Mis representantes", "Mis reps", True),
+]
+# Footer links: key, page, English, Spanish, whether a Spanish page exists
+# (an English-only page is linked from /es/ too, marked "en inglés").
+FOOTER = [
+    ("about", "about.html", "About", "Acerca de {site}", True),
+    ("coverage", "coverage.html", "Coverage", "Cobertura (en inglés)", False),
+    ("federal", "federal.html", "Congress", "Congreso (en inglés)", False),
+    ("disaster", "disaster.html", "Disaster help", "Ayuda en desastres (en inglés)", False),
+    ("privacy", "privacy.html", "Privacy", "Privacidad", True),
+]
+
+
+class Site:
+    def __init__(self, root: Path = ROOT):
+        self.root = root
+        self.state = yaml.safe_load((root / "state.yml").read_text())
+        self.cfg = self.state.get("pages") or {}
+        self.name = self.state["site"]                       # CivicsID
+        self.abbr = self.state["abbr"]                       # ID
+        self.place = self.state["state"]                     # Idaho
+        self.url = f"https://{self.state['domain']}/"
+        self.out = root / "site"
+        self.nav = self.cfg.get("nav") or [k for k, *_ in NAV]
+        self.footer_links = self.cfg.get("footer") or ["about", "privacy"]
+        self.written: list[str] = []
+
+    # ---------- the parts of every page ----------
+    def head(self, title, up, desc, share=None, lang="en", scripts=""):
+        """scripts: extra hosts this page may load scripts from, for its CSP."""
+        share = share or title.split(" | ")[0]
+        es_card = lang == "es" and (self.out / "share-es.png").exists()
+        alt = self.cfg.get("share_alt", {})
+        card_alt = alt.get("es" if es_card else "en") or (
+            f"{self.name}: Participe, {self.place}." if es_card else f"{self.name}: Get Engaged, {self.place}.")
+        ga = self.cfg["analytics"]
+        return f'''<!doctype html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.googletagmanager.com https://geocoding.geo.census.gov{scripts}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; font-src 'self'; connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<script async src="https://www.googletagmanager.com/gtag/js?id={ga}"></script>
+<script src="{up}analytics.js"></script>
+<title>{html.escape(title)}</title>
+<meta name="description" content="{html.escape(desc, quote=True)}">
+<meta property="og:site_name" content="{self.name}">
+<meta property="og:title" content="{html.escape(share, quote=True)}">
+<meta property="og:description" content="{html.escape(desc, quote=True)}">
+<meta property="og:type" content="website">
+<meta property="og:image" content="{self.url}{"share-es.png" if es_card else "share.png"}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{card_alt}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="{self.cfg["theme_color"]}">
+<link rel="manifest" href="{up}manifest.webmanifest">
+<link rel="icon" href="{up}favicon.ico" sizes="32x32">
+<link rel="icon" href="{up}icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="{up}apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="{self.name}">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+{FONTS.format(up=up)}
+<link rel="stylesheet" href="{up}styles.css">
+<script src="{up}app-install.js" defer></script>
+</head>
+<body>'''
+
+    def top(self, up, current, lang="en", alt=None):
+        """The notice band, the banner and the navigation. up: the way from this
+        page to its language's folder ("" or "../" in English, "" or "../" in
+        /es/). alt: this page in the other language."""
+        es = lang == "es"
+        notice = (f'<aside class="notice" aria-label="Acerca de {self.name}">Un proyecto de BarNone, una organización sin fines de lucro. No está afiliado a ninguna agencia de gobierno.</aside>'
+                  if es else f'<aside class="notice" aria-label="About {self.name}">A project of BarNone, a nonprofit. Not affiliated with any government agency.</aside>')
+        switch = (f'\n  <a class="lang-switch" href="{alt}" lang="{"en" if es else "es"}" hreflang="{"en" if es else "es"}">{"English" if es else "Español"}</a>'
+                  if alt else "")
+        links = []
+        by_key = {n[0]: n for n in NAV}
+        for key, href, en, en_s, sp, sp_s, has_es in (by_key[k] for k in self.nav):
+            label, short = (sp, sp_s) if es else (en, en_s)
+            cur = ' aria-current="page"' if key == current else ""
+            target = href
+            if href == "index.html":  # the calendar by its folder address, the one search engines index
+                target = "" if up else "./"
+            link = f"{up}{target}"
+            extra = ""
+            if es and not has_es:  # English-only pages are linked from /es/ one folder up
+                link, extra = f"{up}../{href}", ' hreflang="en"'
+            if short:  # a shorter label on phones; the full name stays for screen readers
+                links.append(f'    <a href="{link}"{extra}{cur} aria-label="{label}"><span class="full">{label}</span><span class="short">{short}</span></a>')
+            else:
+                links.append(f'    <a href="{link}"{extra}{cur}>{label}</a>')
+        return f'''{notice}
+
+<header class="top"><div class="wrap">
+  <a class="brand" href="{up or './'}">Civics<span>{self.abbr}</span></a>{switch}
+  <nav aria-label="{"Principal" if es else "Main"}">
+{chr(10).join(links)}
+  </nav>
+</div></header>'''
+
+    def footer(self, up, first, lang="en"):
+        """up: the way from this page to the site root."""
+        es = lang == "es"
+        if es:
+            by = (f'<p class="by-barnone"><a href="https://barnoneinc.org"><img src="{up}barnone-phoenix.png" alt="" width="28" height="28">'
+                  f'<span>Un servicio de <strong>BarNone, Inc.</strong></span></a> Una organización independiente sin fines de lucro. {self.name} no es un sitio '
+                  'de gobierno, no está afiliado a ninguna agencia de gobierno y no habla en nombre de ningún cargo público.</p>')
+        else:
+            by = (f'<p class="by-barnone"><a href="https://barnoneinc.org"><img src="{up}barnone-phoenix.png" alt="" width="28" height="28">'
+                  f'<span>A service of <strong>BarNone, Inc.</strong></span></a> An independent nonprofit. {self.name} is not a government website, '
+                  'is not affiliated with any government agency, and does not speak for any public office.</p>')
+        links = []
+        for key, href, en, sp, has_es in FOOTER:
+            if key not in self.footer_links:
+                continue
+            if es and has_es:
+                links.append(f'<a href="{up}es/{href}">{sp.format(site=self.name)}</a>')
+            elif es:
+                links.append(f'<a href="{up}{href}" hreflang="en">{sp}</a>')
+            else:
+                links.append(f'<a href="{up}{href}">{en}</a>')
+            if key == "privacy":
+                links.append(f'<a href="{up}{"es/about.html#accesibilidad" if es else "about.html#accessibility"}">{"Accesibilidad" if es else "Accessibility"}</a>')
+        subject = "reportar%20un%20problema" if es else "report%20a%20problem"
+        report = "Reportar un problema o una reunión que falta" if es else "Report a problem or a missing meeting"
+        links.append(f'<a href="mailto:{REPORT}?subject={self.name}%3A%20{subject}">{report}</a>')
+        return f'''<footer><div class="wrap">
+  <p>{first}</p>
+  {by}
+  <p class="footer-links">{" · ".join(links)}</p>
+</div></footer>'''
+
+    # ---------- whole pages ----------
+    def page(self, path, *, title, desc, body, foot, current="", alt=None, share=None, skip=("#main", "Skip to content"),
+             scripts="", tail=""):
+        """Write one page. path is relative to site/ ("about.html",
+        "es/guides/courts.html"); the ways up to the assets and to the
+        language folder follow from it. body is everything between the banner
+        and the footer; tail, the script tags after the footer."""
+        lang = "es" if path.startswith("es/") else "en"
+        depth = path.count("/")
+        to_root = "../" * depth
+        to_lang = "../" * (depth - 1 if lang == "es" else depth)
+        if path == "404.html":
+            to_root = to_lang = "/"
+        # body arrives wrapped in one newline at each end (written as f"""\n...\n""").
+        body = body[1:] if body.startswith("\n") else body
+        body = body[:-1] if body.endswith("\n") else body
+        text = f'''{self.head(title, to_root, desc, share, lang, scripts)}
+<a class="skip" href="{skip[0]}">{skip[1]}</a>
+{self.top(to_lang, current, lang, alt)}
+{body}
+{self.footer(to_root, foot, lang)}{tail}
+</body>
+</html>
+'''
+        self.write(path, text)
+        return text
+
+    def write(self, path, text):
+        target = self.out / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        self.written.append(path)
+
+    def guide(self, slug, g, *, lang="en", title=None, desc=None, alt=None, reviewed=None):
+        """One guide page. g: {title, lede, cat, body, sources: [(url, text)]}."""
+        es = lang == "es"
+        path = f"{'es/' if es else ''}guides/{slug}.html"
+        # Sources are mostly English pages, so a Spanish guide marks them hreflang="en".
+        mark = ' hreflang="en"' if es else ""
+        sources = "\n".join(f'    <li><a href="{html.escape(u, quote=True)}" rel="noopener"{mark}>{html.escape(t)}</a></li>' for u, t in g["sources"])
+        up = "../../" if es else "../"
+        tail = f'\n<script src="{up}local.js"></script>' if 'class="near-you"' in g["body"] else ""
+        reviewed = reviewed or (self.cfg.get("reviewed_es") if es else self.cfg.get("reviewed")) or (
+            "Revisado en noviembre de 2026. Esta guía es información general, no asesoría legal. Las reglas cambian, así que revise las fuentes antes de depender de un plazo."
+            if es else "Last reviewed November 2026. This guide is general information, not legal advice. Rules change, so check the linked sources before you rely on a deadline.")
+        body = f'''
+
+<main class="wrap narrow guide" id="guide">
+  <p class="eyebrow"><a href="../engage.html">{"Participe" if es else "Engage"}</a> · {g["cat"]}</p>
+  <h1>{html.escape(g["title"])}</h1>
+  <p class="lede">{html.escape(g["lede"])}</p>
+{g["body"].strip(chr(10))}
+
+  <h2>{"Fuentes" if es else "Sources"}</h2>
+  <ul class="sources-list">
+{sources}
+  </ul>
+  <p class="muted">{reviewed}</p>
+</main>
+
+'''
+        # "short" and "desc" in a guide: a shorter <title> and meta description
+        # for guides whose heading or lede runs past what search results show.
+        return self.page(path, title=f"{title or g.get('short') or g['title']} | {self.name}", desc=desc or g.get("desc") or g["lede"], share=None if es else g["title"],
+                         body=body, current="engage", alt=alt, skip=("#guide", "Ir a la guía" if es else "Skip to guide"),
+                         foot="Cada guía cita sus fuentes para que usted pueda verificarlas." if es else "Every guide lists its sources so you can check them yourself.",
+                         tail=tail)
+
+    def engage(self, sections, guides, *, lang="en", title, desc, h1, lede, foot, after="", alt=None):
+        """The Engage page: sections of links to guides and pages.
+        sections: [(heading, [(href, label or None, blurb)])]. Every guide must be listed."""
+        es = lang == "es"
+        blocks, listed = [], set()
+        for i, (heading, items) in enumerate(sections):
+            style = ' style="margin-top: 20px"' if i else ""
+            rows = []
+            for href, label, blurb in items:
+                if href.startswith("guides/"):
+                    slug = href[7:-5]
+                    listed.add(slug)
+                    label = label or guides[slug]["title"]
+                rows.append(f'    <li><a href="{href}">{html.escape(label)}<span>{html.escape(blurb)}</span></a></li>')
+            blocks.append(f'  <h2{style}>{heading}</h2>\n  <ul class="guide-links">\n' + "\n".join(rows) + "\n  </ul>")
+        assert listed == set(guides), (listed ^ set(guides))
+        body = f'''
+
+<section class="hero plain"><div class="wrap">
+  <h1>{h1}</h1>
+  <p class="lede">{lede}</p>
+</div></section>
+
+<main class="wrap" id="guides" style="padding-block: 32px 64px; display: flex; flex-direction: column; gap: 20px">
+{chr(10).join(chr(10) + b if i and not es else b for i, b in enumerate(blocks))}{after}
+</main>
+
+'''
+        return self.page("es/engage.html" if es else "engage.html", title=title, desc=desc, body=body, foot=foot,
+                         current="engage", alt=alt, skip=("#guides", "Ir a las guías" if es else "Skip to guides"))
+
+    # ---------- after every page is written ----------
+    def assets(self):
+        """The shared stylesheet with this state's colors, and the small shared
+        scripts: analytics, the install button and the offline service worker."""
+        palette = (self.root / "tools" / "brand" / "palette.css").read_text().rstrip("\n")
+        base = (ENGINE / "site" / "base.css").read_text()
+        assert "/* state palette */" in base
+        (self.out / "styles.css").write_text(base.replace("/* state palette */", palette, 1))
+        fill = {"{{SITE}}": self.name, "{{ANALYTICS}}": self.cfg["analytics"], "{{PREFIX}}": self.name.lower() + "-"}
+        shell = [f for f in SHELL if f in ("/", "/es/") or (self.out / f.lstrip("/")).exists()]
+        lines, line = [], "  "
+        for i, f in enumerate(shell):
+            item = f"'{f}'" + (", " if i < len(shell) - 1 else "")
+            if len(line + item) > 110:
+                lines.append(line.rstrip())
+                line = "  "
+            line += item
+        fill["{{SHELL}}"] = "[\n" + "\n".join(lines + [line.rstrip()]) + "]"
+        for name in ("analytics.js", "app-install.js", "sw.js"):
+            text = (ENGINE / "site" / name).read_text()
+            for k, v in fill.items():
+                text = text.replace(k, v)
+            (self.out / name).write_text(text)
+
+    def finish(self, org_description, org_description_es=None):
+        self.assets()
+        self.landmarks()
+        self.search_tags(org_description, org_description_es)
+        self.not_found()
+
+    def landmarks(self):
+        """Every page's intro band is a named region, so screen reader users can
+        jump to it and nothing on the page sits outside a landmark."""
+        for page in self.out.rglob("*.html"):
+            text = page.read_text()
+            label = "Introducción" if '<html lang="es">' in text else "Introduction"
+            fixed = re.sub(r'<section class="hero', f'<section aria-label="{label}" class="hero', text)
+            if fixed != text:
+                page.write_text(fixed)
+
+    def page_url(self, rel):
+        rel = rel.replace("\\", "/")
+        if rel == "index.html":
+            return self.url
+        if rel.endswith("/index.html"):
+            return self.url + rel[: -len("index.html")]
+        return self.url + rel
+
+    def twin(self, rel):
+        """The same page in the other language, or None if it isn't translated."""
+        other = rel[3:] if rel.startswith("es/") else "es/" + rel
+        return other if (self.out / other).exists() else None
+
+    def search_tags(self, org_description, org_description_es=None):
+        """Each page names its one true address (canonical), points to its
+        translation (hreflang), and the home pages say who runs the site. Then a
+        sitemap lists every page, and robots.txt points to it."""
+        url = self.url
+        org = {
+            "@context": "https://schema.org",
+            "@graph": [
+                {"@type": "WebSite", "@id": url + "#site", "name": self.name,
+                 "alternateName": self.cfg.get("alternate_names", [f"Civics {self.abbr}", f"Civics {self.place}"]), "url": url,
+                 "inLanguage": ["en", "es"], "publisher": {"@id": "https://barnoneinc.org/#org"},
+                 "description": org_description},
+                {"@type": "NGO", "@id": "https://barnoneinc.org/#org", "name": "BarNone", "url": "https://barnoneinc.org",
+                 "logo": url + "barnone-phoenix.png"},
+            ],
+        }
+        skip = set(self.cfg.get("not_in_sitemap", [])) | {"404.html"}
+        pages = sorted(p.relative_to(self.out).as_posix() for p in self.out.rglob("*.html")
+                       if p.relative_to(self.out).as_posix() not in skip and not p.name.startswith("google"))
+        mark = "<!-- seo -->"
+        for rel in pages:
+            page = self.out / rel
+            text = re.sub(re.escape(mark) + r".*?" + re.escape(mark) + "\n", "", page.read_text(), flags=re.S)
+            tags = [f'<link rel="canonical" href="{self.page_url(rel)}">',
+                    f'<meta property="og:url" content="{self.page_url(rel)}">']
+            other = self.twin(rel)
+            if other:
+                en, es = (other, rel) if rel.startswith("es/") else (rel, other)
+                tags += [f'<link rel="alternate" hreflang="en" href="{self.page_url(en)}">',
+                         f'<link rel="alternate" hreflang="es" href="{self.page_url(es)}">',
+                         f'<link rel="alternate" hreflang="x-default" href="{self.page_url(en)}">']
+            if rel in ("index.html", "es/index.html"):
+                data = org
+                if rel.startswith("es/") and org_description_es:
+                    data = {**org, "@graph": [{**org["@graph"][0], "description": org_description_es}, org["@graph"][1]]}
+                tags.append('<script type="application/ld+json">' + json.dumps(data, ensure_ascii=False).replace("</", "<\\/") + "</script>")
+            block = mark + "\n" + "\n".join(tags) + "\n" + mark + "\n"
+            page.write_text(text.replace("</head>", block + "</head>", 1))
+        entries = []
+        for rel in pages:
+            links = ""
+            other = self.twin(rel)
+            if other:
+                en, es = (other, rel) if rel.startswith("es/") else (rel, other)
+                links = "".join(f'\n    <xhtml:link rel="alternate" hreflang="{l}" href="{self.page_url(r)}"/>'
+                                for l, r in (("en", en), ("es", es), ("x-default", en)))
+            entries.append(f"  <url>\n    <loc>{self.page_url(rel)}</loc>{links}\n  </url>")
+        (self.out / "sitemap.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'
+            + "\n".join(entries) + "\n</urlset>\n")
+        # The per-county feeds and calendar files are for feed readers and
+        # calendar apps, not search: many are nearly empty and look alike.
+        (self.out / "robots.txt").write_text(f"User-agent: *\nAllow: /\nDisallow: /data/feeds/\nDisallow: /data/ics/\n\nSitemap: {url}sitemap.xml\n")
+        print(f"search pieces written: {len(pages)} pages in the sitemap")
+
+    def not_found(self):
+        """GitHub Pages serves 404.html for any address that doesn't exist, at
+        any depth, so every link in it starts from the site root. Written last
+        so it stays out of the sitemap and carries no canonical address."""
+        legislature = ('\n    <li><a href="/legislature.html">The Legislature, day by day</a>: committee hearings and how to testify.</li>'
+                       if "legislature" in self.nav else "")
+        body = f'''
+<main class="wrap narrow guide" id="notfound">
+  <h1>We can't find that page.</h1>
+  <p>The address may be mistyped, or the page may have moved. Here's where most people are headed:</p>
+  <ul>
+    <li><a href="/">Community Calendar</a>: what your city, county, school board and the Legislature are deciding.</li>
+    <li><a href="/engage.html">Engage</a>: plain-language guides to taking part.</li>
+    <li><a href="/reps.html">My representatives</a>: who represents you, by address.</li>{legislature}
+  </ul>
+  <p lang="es">¿Busca la versión en español? Vaya al <a href="/es/" hreflang="es">calendario en español</a>.</p>
+  <p class="muted">Followed a link on this site to get here? <a href="mailto:{REPORT}?subject={self.name}%3A%20broken%20link">Tell us</a> and we'll fix it.</p>
+</main>
+'''
+        text = self.page("404.html", title=f"Page not found | {self.name}",
+                         desc=f"That page isn't here. Head back to the {self.name} calendar, guides or representatives lookup.",
+                         body=body, foot=f"{self.name} is free to use and asks nothing of you.", alt="/es/",
+                         skip=("#notfound", "Skip to content"))
+        self.write("404.html", text.replace("</head>", '<meta name="robots" content="noindex">\n</head>', 1))
+        print("404 page written")

@@ -23,6 +23,12 @@ Everything else lives here, so a fix made once reaches all three sites.
   out-of-date calendars
 - `civics/checks.py`: nightly data checks and the Monday link check
 - `civics/state.py`: loads the site's `state.yml`
+- `pages/framework.py`: the shared page builder. Each site's `tools/pages/gen.py`
+  holds its words and calls it for the page head, banner, navigation, footer,
+  guide and Engage templates, search tags, sitemap and page-not-found page
+- `site/`: the shared stylesheet (`base.css`, with each site's
+  `tools/brand/palette.css` put in) and the shared scripts (analytics, install
+  button, offline service worker)
 
 ## Settings in state.yml
 
