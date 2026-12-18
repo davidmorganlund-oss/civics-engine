@@ -20,14 +20,19 @@ robots_blocked: failing
 # Read sources one at a time: many Idaho cities are CivicPlus sites on shared
 # servers, which stopped answering when eight were read at once (Dec 18, 2026).
 workers: 1
+# Federal rules on the Congress page: words that mark a rule as about this
+# state, and neighbors that share its rivers, salmon and forests.
+federal:
+  ours: [Idaho, Pacific Northwest, Snake River, Columbia River]
+  neighbors: [Washington, Oregon]
 # Pages (the shared page builder in the engine)
 pages:
   analytics: G-LX7ZHY36PL
   theme_color: "#7A1F2E"
   share_alt: {en: "CivicsID: Get Engaged, Idaho.", es: "CivicsID: Participa, Idaho."}
   alternate_names: [Civics ID, Civics Idaho]
-  nav: [calendar, engage, legislature, reps]
-  spanish: [index.html, engage.html, reps.html, about.html, privacy.html, coverage.html, disaster.html]
+  nav: [calendar, legislature, federal, engage, reps]
+  spanish: [index.html, engage.html, reps.html, about.html, privacy.html, coverage.html, disaster.html, federal.html]
   footer: [about, coverage, disaster, privacy]
   # The state's own entries in the disaster page's "More help" card.
   disaster_help:

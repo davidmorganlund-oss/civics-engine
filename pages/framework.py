@@ -376,6 +376,29 @@ class Site:
                             else "Declarations and deadlines come from FEMA’s public data (OpenFEMA) and are refreshed every night. <span id=\"updated\"></span> Recovery centers and local links are added by hand from FEMA, state and local government announcements. FEMA can extend a deadline or add counties, so check DisasterAssistance.gov before you act."),
                       tail=f'\n<script src="{up}state.js"></script>\n<script src="{up}disaster.js"></script>')
 
+    def federal(self):
+        """The Congress page, in English and Spanish: what the U.S. House votes
+        on this week and federal rules open for comment (federal.js, from
+        data/federal.json, which the engine's civics/federal.py writes), and the
+        state's senators (data/officials.json)."""
+        self.feature_script("federal.js")
+        place = self.place
+        for lang in ("en", "es"):
+            es = lang == "es"
+            body = (ENGINE / "pages" / "templates" / f"federal{'_es' if es else ''}.html").read_text().format(state=place)
+            up = "../" if es else ""
+            self.page("es/federal.html" if es else "federal.html", body="\n" + body, current="federal",
+                      title=(f"El Congreso y las reglas federales: dé su opinión | {self.name}" if es
+                             else f"Congress and Federal Rules: Have Your Say | {self.name}"),
+                      desc=(f"Qué votará la Cámara de Representantes de EE. UU., qué reglas federales aceptan comentarios del público y cómo comunicarse con los miembros del Congreso de {place}." if es
+                            else f"What the U.S. House is scheduled to vote on, federal rules open for public comment, and how to reach {place}’s members of Congress."),
+                      share=("El Congreso y las reglas federales: dé su opinión" if es else "Congress and Federal Rules: Have Your Say"),
+                      alt="../federal.html" if es else "es/federal.html",
+                      skip=("#votes", "Ir a las votaciones" if es else "Skip to the votes"),
+                      foot=(f"El calendario de la Cámara viene de su propia lista “Bills This Week” y las reglas propuestas del Federal Register (Registro Federal); ambos se actualizan cada noche. <span id=\"updated\"></span> {self.name} muestra lo que está programado y enlaza el texto oficial. No tomamos posición sobre proyectos de ley ni reglas. Los calendarios cambian, así que revise la página oficial antes de actuar." if es
+                            else f"The House floor schedule comes from the House’s own “Bills This Week” feed and proposed rules from the Federal Register; both are refreshed every night. <span id=\"updated\"></span> {self.name} lists what’s scheduled and links the official text. We don’t take positions on bills or rules. Schedules change, so check the official page before you act."),
+                      tail=f'\n<script src="{up}state.js"></script>\n<script src="{up}federal.js"></script>')
+
     # ---------- after every page is written ----------
     def assets(self):
         """The shared stylesheet with this state's colors, and the small shared

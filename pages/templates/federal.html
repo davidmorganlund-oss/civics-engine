@@ -1,0 +1,63 @@
+
+<section class="hero"><div class="wrap">
+  <p class="eyebrow light">Federal</p>
+  <h1>Have your say in D.C.</h1>
+  <p class="lede">What the U.S. House is scheduled to vote on, and the federal rules that agencies are taking public comments on right now. Read the official text, then tell your members of Congress or the agency what you think.</p>
+</div></section>
+
+<div class="wrap layout">
+  <main class="main">
+    <div class="find">
+      <label for="find">Find a bill, a rule or a word</label>
+      <input id="find" type="search" placeholder="A bill number or a word: H.R. 1234, SNAP, Medicare, salmon" autocomplete="off">
+    </div>
+
+    <p class="muted">Jump to: <a href="#votes">House votes</a> · <a href="#rules">Rules open for comment</a></p>
+
+    <section id="votes" aria-labelledby="votes-heading">
+      <div class="heading">
+        <h2 id="votes-heading">Up for a vote in the U.S. House</h2>
+        <span id="house-count"></span>
+      </div>
+      <div class="chips" role="group" aria-label="Pick a week" id="weeks" hidden></div>
+      <div class="list" id="house" aria-live="polite"><p class="empty js-only">Loading the House floor schedule…</p></div>
+      <p class="muted">The Senate doesn’t publish its schedule in advance the same way. See the <a href="https://www.senate.gov/legislative/schedule/floor_schedule.htm" rel="noopener">Senate floor schedule</a> and <a href="https://www.congress.gov/" rel="noopener">Congress.gov</a> for any bill.</p>
+    </section>
+
+    <section id="rules" aria-labelledby="rules-heading" style="margin-top: 40px">
+      <div class="heading">
+        <h2 id="rules-heading">Federal rules open for public comment</h2>
+        <span id="comments-count"></span>
+      </div>
+      <p class="muted">Proposed rules from agencies whose work reaches most people in {state}, soonest deadline first. Rules about one other state or region are left out.</p>
+      <div class="chips scroll" role="group" aria-label="Pick a topic" id="topics"></div>
+      <div class="list" id="comments" aria-live="polite"><p class="empty js-only">Loading open comment periods…</p></div>
+    </section>
+    <noscript><p class="empty">This page needs JavaScript, which is turned off in your browser. The House floor schedule is at <a href="https://docs.house.gov/floor/">docs.house.gov/floor</a>, and rules open for comment are at <a href="https://www.regulations.gov/">regulations.gov</a>.</p></noscript>
+  </main>
+
+  <aside class="side">
+    <div class="card">
+      <h2>Write your members of Congress</h2>
+      <p>Everyone in {state} has two U.S. senators and one U.S. representative. Say which bill you’re writing about (its number, like H.R. 1234), what you want them to do, and how it affects you. Include your address so the office knows you live in the state or district.</p>
+      <p><strong>Your senators</strong></p>
+      <ul class="plain" id="senators"><li>Maria Cantwell</li><li>Patty Murray</li></ul>
+      <a class="link" href="reps.html">Find your U.S. representative by address</a>
+      <a class="link" href="guides/contact-your-representatives.html">How to contact the people who represent you</a>
+    </div>
+    <div class="card">
+      <h2>How public comments work</h2>
+      <p>Before most federal rules take effect, the agency has to publish the proposal and take comments from anyone. It must read them and respond to the significant points when it issues the final rule.</p>
+      <p>Comments that change rules are specific: say which part you’re commenting on, what you’d change and why, and share your own experience or data. Every comment is public, so leave out anything private.</p>
+      <p><strong>Significant rule</strong> means the White House budget office reviews the rule because of its size or reach. It says nothing about whether it’s good or bad.</p>
+      <a class="link" href="https://www.regulations.gov/" rel="noopener">Regulations.gov</a>
+      <a class="link" href="guides/federal-agencies.html">Working with federal agencies</a>
+    </div>
+    <div class="card">
+      <h2>Get the deadlines on your phone</h2>
+      <p>Subscribe once and every comment deadline on this page shows up in the calendar app you already use.</p>
+      <a class="link" href="data/ics/federal-comments.ics">Subscribe to federal comment deadlines</a>
+    </div>
+  </aside>
+</div>
+

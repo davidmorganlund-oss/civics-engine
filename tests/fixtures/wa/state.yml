@@ -32,6 +32,11 @@ slim_calendar: true
 # Older calendar address that existing subscriptions still use.
 legacy_ics:
   thurston.ics: Thurston
+# Federal rules: words that mark a rule as about this state, and neighbors
+# that share its rivers, salmon and forests (engine civics/federal.py).
+federal:
+  ours: [Washington, WA, Pacific Northwest, Pacific Coast, West Coast, Columbia River, Puget Sound]
+  neighbors: [Oregon, Idaho]
 # Pages (the shared page builder in the engine)
 pages:
   analytics: G-FLPL3LP8XS

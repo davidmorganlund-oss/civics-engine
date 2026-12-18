@@ -1,0 +1,64 @@
+
+<section class="hero"><div class="wrap">
+  <p class="eyebrow light">Gobierno federal</p>
+  <h1>Dé su opinión en Washington, D.C.</h1>
+  <p class="lede">Lo que la Cámara de Representantes de EE. UU. tiene programado para votar y las reglas federales sobre las que las agencias aceptan comentarios del público ahora mismo. Lea el texto oficial y luego diga lo que piensa a sus miembros del Congreso o a la agencia.</p>
+</div></section>
+
+<div class="wrap layout">
+  <main class="main">
+    <div class="find">
+      <label for="find">Busque un proyecto de ley, una regla o una palabra</label>
+      <input id="find" type="search" placeholder="Un número o una palabra: H.R. 1234, SNAP, Medicare, salmon" autocomplete="off">
+    </div>
+    <p class="small muted">Los títulos vienen del gobierno y están en inglés, así que busque palabras en inglés.</p>
+
+    <p class="muted">Ir a: <a href="#votes">Votaciones de la Cámara</a> · <a href="#rules">Reglas abiertas a comentarios</a></p>
+
+    <section id="votes" aria-labelledby="votes-heading">
+      <div class="heading">
+        <h2 id="votes-heading">Para votación en la Cámara de Representantes de EE. UU.</h2>
+        <span id="house-count"></span>
+      </div>
+      <div class="chips" role="group" aria-label="Elija una semana" id="weeks" hidden></div>
+      <div class="list" id="house" aria-live="polite"><p class="empty js-only">Cargando el calendario de la Cámara…</p></div>
+      <p class="muted">El Senado no publica su calendario por adelantado de la misma manera. Vea el <a href="https://www.senate.gov/legislative/schedule/floor_schedule.htm" rel="noopener" hreflang="en">calendario del pleno del Senado</a> (en inglés) y <a href="https://www.congress.gov/" rel="noopener" hreflang="en">Congress.gov</a> (en inglés) para cualquier proyecto de ley.</p>
+    </section>
+
+    <section id="rules" aria-labelledby="rules-heading" style="margin-top: 40px">
+      <div class="heading">
+        <h2 id="rules-heading">Reglas federales que aceptan comentarios del público</h2>
+        <span id="comments-count"></span>
+      </div>
+      <p class="muted">Reglas propuestas por agencias cuyo trabajo afecta a la mayoría de los habitantes de {state}, con la fecha límite más cercana primero. No incluimos las reglas que tratan solo de otro estado o región.</p>
+      <div class="chips scroll" role="group" aria-label="Elija un tema" id="topics"></div>
+      <div class="list" id="comments" aria-live="polite"><p class="empty js-only">Cargando los periodos de comentarios abiertos…</p></div>
+    </section>
+    <noscript><p class="empty">Esta página necesita JavaScript, que está desactivado en su navegador. El calendario de la Cámara está en <a href="https://docs.house.gov/floor/" hreflang="en">docs.house.gov/floor</a> y las reglas abiertas a comentarios en <a href="https://www.regulations.gov/" hreflang="en">regulations.gov</a> (en inglés).</p></noscript>
+  </main>
+
+  <aside class="side">
+    <div class="card">
+      <h2>Escriba a sus miembros del Congreso</h2>
+      <p>Cada habitante de {state} tiene dos senadores y un representante en el Congreso de EE. UU. Diga sobre qué proyecto de ley escribe (su número, como H.R. 1234), qué quiere que hagan y cómo le afecta. Incluya su dirección para que la oficina sepa que vive en el estado o el distrito.</p>
+      <p><strong>Sus senadores</strong></p>
+      <ul class="plain" id="senators"><li>Maria Cantwell</li><li>Patty Murray</li></ul>
+      <a class="link" href="reps.html">Encuentre a su representante por dirección</a>
+      <a class="link" href="guides/contact-your-representatives.html">Cómo comunicarse con quienes le representan</a>
+    </div>
+    <div class="card">
+      <h2>Cómo funcionan los comentarios del público</h2>
+      <p>Antes de que la mayoría de las reglas federales entren en vigor, la agencia tiene que publicar la propuesta y aceptar comentarios de cualquier persona. Debe leerlos y responder a los puntos importantes cuando publica la regla final.</p>
+      <p>Los comentarios que cambian las reglas son específicos: diga a qué parte se refiere, qué cambiaría y por qué, y cuente su propia experiencia o datos. Todos los comentarios son públicos, así que no incluya nada privado.</p>
+      <p><strong>Regla significativa</strong> quiere decir que la oficina de presupuesto de la Casa Blanca revisa la regla por su tamaño o alcance. No dice si es buena o mala.</p>
+      <a class="link" href="https://www.regulations.gov/" rel="noopener" hreflang="en">Regulations.gov (en inglés)</a>
+      <a class="link" href="guides/federal-agencies.html">Cómo tratar con las agencias federales</a>
+    </div>
+    <div class="card">
+      <h2>Reciba las fechas límite en su teléfono</h2>
+      <p>Suscríbase una vez y cada fecha límite de esta página aparecerá en la aplicación de calendario que ya usa.</p>
+      <a class="link" href="../data/ics/federal-comments.ics">Suscribirse a las fechas límite federales</a>
+    </div>
+  </aside>
+</div>
+
