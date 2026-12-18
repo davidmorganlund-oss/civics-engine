@@ -796,6 +796,11 @@ def ics_bytes(resp):
     head = body.lstrip().removeprefix(b"\xef\xbb\xbf").lstrip()[:512].lower()
     if head.startswith(b"begin:vcalendar"):
         return body
+    # A calendar with something printed before it (a PHP notice, a stray
+    # blank line or byte-order mark): start at the calendar itself.
+    at = body[:8192].lower().find(b"begin:vcalendar")
+    if at > 0 and b"<html" not in body[:at].lower():
+        return body[at:]
     if head.startswith((b"<!doctype", b"<html", b"<head", b"<?xml")) or b"<html" in head:
         kind = ("a bot check" if re.search(rb"captcha|challenge|sgcaptcha|cf-chl|are you (a )?human", body[:4096], re.I)
                 else "a web page")
@@ -813,7 +818,11 @@ def fetch_ics(src, start_day, end_day, tz):
         # plugin's own events API still answers (Gold Bar, Nov 2026; Lyons,
         # Dec 2026). Read that instead.
         if "ical=1" in src["url"]:
-            return fetch_events_calendar_api(src, start_day, end_day, tz)
+            try:
+                return fetch_events_calendar_api(src, start_day, end_day, tz)
+            except Exception as exc:
+                raise NotACalendar(f"the iCal export answered with no calendar ({getattr(resp, 'url', '')}), "
+                                   f"and the events API didn't answer either ({type(exc).__name__})") from exc
         raise
     return normalize_ics(src, body, start_day, end_day, tz)
 
