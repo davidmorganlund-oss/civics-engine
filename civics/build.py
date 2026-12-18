@@ -1,0 +1,2604 @@
+"""Civics engine: read each public calendar source for one state, normalize
+the events, and write the files that state's site reads.
+
+The state comes from state.yml in the site repository (CIVICS_SITE, or the
+current folder). It names the site, its address, its time zones and the
+holidays that move a regular meeting. The calendars it reads are listed in that
+repository's pipeline/sources.yml. Event times are kept as local wall-clock
+times with a time-zone label ("PT", "MT").
+
+Outputs (in site/data/ of the site repository):
+  events.json    upcoming events, soonest first
+  status.json    per-source health, so a quiet or broken source is visible
+  ics/*.ics      subscribable calendars: statewide, the Legislature, one per county
+  feeds/*.xml    "what's new" feeds
+
+Run from the site repository:  python <engine>/civics/build.py
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import json
+import re
+import sys
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from urllib.parse import urljoin
+from zoneinfo import ZoneInfo
+
+import yaml
+
+from state import STATE, SITE_ROOT, state_holidays  # noqa: E402  (engine/civics/state.py)
+
+ROOT = SITE_ROOT
+OUT = ROOT / "site" / "data"
+SITE = STATE["site"]            # "CivicsOR"
+DOMAIN = STATE["domain"]        # "civicsor.org"
+STATE_NAME = STATE["state"]     # "Oregon"
+UA = f"{SITE}/0.1 (BarNone nonprofit civic calendar; contact via barnoneinc.org)"
+TIMEOUT = 45
+
+
+# ---------- shared helpers ----------
+
+CATEGORY_RULES = [
+    ("hearing", r"\bhearing"),
+    ("school", r"\bschool\b"),
+    ("council", r"council|commission|board|committee|authority|district|agency|panel|work ?session|study session"),
+    ("library", r"\blibrary\b"),
+]
+
+
+def categorize(text: str) -> str:
+    low = (text or "").lower()
+    for cat, pattern in CATEGORY_RULES:
+        if re.search(pattern, low):
+            return cat
+    return "other"
+
+
+def is_cancelled(*texts: str) -> bool:
+    return any(re.search(r"cancel", t or "", re.I) for t in texts)
+
+
+# A field that says only that the meeting is off ("CANCELED", "** Meeting
+# Cancelled **"). Metro's Legistar puts that in the location and comment.
+CANCEL_ONLY = re.compile(r"^[\s*\-–:()!.]*(?:this\s+)?(?:meeting\s+)?(?:has\s+been\s+|is\s+)?"
+                         r"cancel+ed[\s*\-–:()!.]*$", re.I)
+# "CANCELED - Council Chamber": a cancellation word in front of the real place.
+CANCEL_LEAD = re.compile(r"^[\s*]*(?:meeting\s+)?cancel+ed[\s*]*(?:[:\-–]\s*|\s+(?=\S))", re.I)
+
+
+def make_event(src, *, title, start, end=None, all_day=False, location="", url="",
+               agenda_url="", note="", uid="", category="", area="", cancelled=False):
+    key = f"{src['id']}|{uid or title}|{start.isoformat()}"
+    cancelled = cancelled or is_cancelled(title, note)
+    # The site shows its own Cancelled tag, so a location or note that only
+    # says "cancelled" is dropped, and a leading "Cancelled -" is trimmed off
+    # the place.
+    if CANCEL_ONLY.match(location or ""):
+        location, cancelled = "", True
+    elif CANCEL_LEAD.match(location or ""):
+        location, cancelled = CANCEL_LEAD.sub("", location), True
+    if CANCEL_ONLY.match(note or ""):
+        note = ""
+    # Hosts often prefix the title ("Canceled: Board Work Session"); the site
+    # shows its own Cancelled tag, so drop the prefix.
+    title = re.sub(r"^[\s*]*cancel+ed[\s*]*(?:[:\-–]\s*|\s+(?=\S))", "", title or "", flags=re.I)
+    title = re.sub(r"\s*(?:[-–:(]|\|+)\s*cancel+ed\s*\)?\s*$", "", title, flags=re.I)
+    # Some calendars put HTML or stray separators in the location field.
+    location = re.sub(r"<[^>]+>", " ", location or "")
+    location = re.sub(r"^[\s\-–,]+|[\s\-–,]+$", "", " ".join(location.split()))
+    return {
+        "id": hashlib.sha1(key.encode()).hexdigest()[:12],
+        "title": " ".join((title or "").split()),
+        "host": src["name"],
+        "source": src["id"],
+        "area": area or src["area"],
+        "county": src.get("county", ""),
+        **({"counties": list(src["counties"])} if src.get("counties") else {}),
+        "tz": STATE["tz_labels"].get(src.get("timezone") or STATE["timezone"], ""),
+        "category": category or categorize(title),
+        "start": start.isoformat(),
+        "end": end.isoformat() if end else None,
+        "all_day": all_day,
+        # Google Calendar room bookings add capacity and equipment to the room's
+        # name ("Room 130 (50) [Big screen with HDMI support]"); keep the name.
+        "location": re.sub(r"\s*\(\d+\)\s*\[[^\]]*\]", "", " ".join((location or "").split())),
+        "url": url or src.get("homepage", ""),
+        "agenda_url": agenda_url or "",
+        "note": " ".join((note or "").split()),
+        "cancelled": cancelled,
+    }
+
+
+# ---------- robots.txt ----------
+# Until November 2026 CivicsOR read only what a site's robots.txt allowed. That
+# kept out most of the largest public bodies, whose meeting portals (Granicus,
+# PrimeGov, CivicWeb, Google Calendar) disallow every automated reader, feeds
+# included. David Lund (BarNone) decided on 2026-11-24 to stop applying the
+# rule: these are public meeting notices, read once a night by a reader that
+# names itself. Set RESPECT_ROBOTS back to True to restore the old behavior;
+# the check below is unchanged. When it is on, every request checks the host's
+# robots.txt first (cached per run), and a disallowed address fails with a
+# clear message instead of being fetched.
+# CivicWeb and Diligent Community portals follow the same rule. (On
+# 2026-11-30 they were briefly always checked and shown only as links; David
+# reversed that the same night so their meetings and agendas can be shared.)
+# Paths are compared without regard to case, because these government sites
+# run on servers that ignore case (a rule for /common/modules/icalendar/ is
+# meant to cover /common/modules/iCalendar/ too).
+
+RESPECT_ROBOTS = False
+ROBOTS_AGENT = SITE
+_robots_cache = {}
+
+
+class RobotsBlocked(Exception):
+    pass
+
+
+class RobotsUnavailable(Exception):
+    """robots.txt couldn't be read (timeout, server error): treated like any
+    other outage, so last night's listings stay up, but nothing is fetched."""
+
+
+def robots_rules(host_url):
+    """The parsed robots.txt for a site, or None when every path is allowed."""
+    from urllib.parse import urlsplit
+    from urllib.robotparser import RobotFileParser
+    import requests
+    parts = urlsplit(host_url)
+    key = f"{parts.scheme}://{parts.netloc}".lower()
+    if key in _robots_cache:
+        return _robots_cache[key]
+    rules = None
+    try:
+        resp = requests.get(key + "/robots.txt", headers={"User-Agent": UA}, timeout=20)
+        if resp.status_code >= 500:
+            rules = f"server error {resp.status_code}"  # RFC 9309: stay out for now
+        elif resp.ok and "html" not in resp.headers.get("Content-Type", "").lower():
+            rp = RobotFileParser()
+            rp.parse(resp.text.lower().splitlines())
+            rules = rp
+    except requests.RequestException as exc:
+        rules = type(exc).__name__
+    _robots_cache[key] = rules
+    return rules
+
+
+def check_robots(url, always=False):
+    """always: check even with RESPECT_ROBOTS off (CivicWeb portals, below)."""
+    if not (RESPECT_ROBOTS or always):
+        return
+    from urllib.parse import urlsplit
+    rules = robots_rules(url)
+    if rules is None:
+        return
+    parts = urlsplit(url)
+    path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    if isinstance(rules, str):
+        raise RobotsUnavailable(f"couldn't read robots.txt at {parts.netloc} ({rules}), so nothing was fetched")
+    if not rules.can_fetch(ROBOTS_AGENT.lower(), path.lower()):
+        raise RobotsBlocked(f"robots.txt at {parts.netloc} asks automated readers not to read {parts.path}")
+
+
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def get(url, params=None, tries=3):
+    """Fetch a page, trying again a couple of times after a server hiccup
+    (a 5xx or a timeout), which is usually gone a few seconds later."""
+    import time
+    import requests
+    check_robots(url)
+    for attempt in range(tries):
+        try:
+            resp = requests.get(url, params=params, headers={"User-Agent": UA}, timeout=TIMEOUT)
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt == tries - 1:
+                raise
+        else:
+            if resp.status_code not in RETRY_STATUS or attempt == tries - 1:
+                resp.raise_for_status()
+                return resp
+        time.sleep(3 * (attempt + 1))
+
+
+# ---------- agenda highlights ----------
+# For systems that publish agenda items, show the few substantive ones so a
+# listing says what is being decided, not just that a meeting exists.
+
+PROCEDURAL = re.compile(
+    r"^(call(ed)? to order|roll call|pledge|flag salute|land acknowledg|we, the city|approval of (the )?"
+    r"(agenda|minutes|.*minutes$)|approve the (agenda|minutes)|adopt(ion of)? (the )?(agenda|minutes)|"
+    r"public comment|citizen comment|adjourn|recess|good of the order|executive session|vote requested|"
+    r"hybrid meeting|connecting to|webinar|see attached|this meeting (has been|will be)|properly noticed|"
+    r"item no|agenda review|adoption of (the )?(introduction|consent|agenda)|join (the )?(meeting|zoom)|"
+    r"the .{0,80}meeting scheduled for|the public can (participate|attend|watch)|excused absences|"
+    r"confirm(ation of)? (the )?agenda|minutes of|calendar ?/ ?correspondence|page break|reminder|"
+    r"record of hearing|approval of (the )?.*(agenda|minutes)$|(city )?council action updates?|"
+    r"(intergovernmental|outside|committee|staff|board|member|commissioner)s?(/[a-z ]+)? (committee )?updates?$|"
+    r"administrative items|public access time|issue briefing$)", re.I)
+TIME_PREFIX = re.compile(r"^\d{1,2}(:\d{2})?\s*[ap]\.?m\.?(\s*[–-]\s*\d{1,2}(:\d{2})?\s*[ap]\.?m\.?)?\s*[–:-]?\s*", re.I)
+# Section headings that only count as procedure when they are the whole item.
+HEADING = re.compile(
+    r"^((regular |special )?minutes|public (comment|testimony)|announcements?|(staff )?reports?|"
+    r"(chair|director|commissioners?|council ?members?|mayor|manager|staff|council)('?s)?( (report|comments|update)s?)?|"
+    r"other (topics|business|items)|upcoming|consent (agenda|calendar)|introduction and referral( calendar)?|"
+    r"items of interest|correspondence|(unfinished|old|new) business|business items|action items|"
+    r"discussion items|public hearings?|work session|study session|introductions?( of members)?|committee discussion|wrap[- ]up|next steps|closing remarks|welcome( and introductions)?)$", re.I)
+HIGHLIGHT_WINDOW_DAYS = 21
+HIGHLIGHT_COUNT = 3
+
+
+def clean_item(text: str) -> str:
+    import html as htmllib
+    text = re.split(r"<br\s*/?>|\r|\n", text or "", maxsplit=1)[0]
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = " ".join(text.replace("*", " ").split()).strip(" :.-")
+    text = TIME_PREFIX.sub("", text)
+    if len(text) > 140:
+        text = text[:140].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    return text
+
+
+def pick_highlights(titles):
+    picked = []
+    for t in titles:
+        t = clean_item(t)
+        shouting = t.isupper() and len(t.split()) <= 4 and not re.search(r"\d", t)  # an all-caps heading
+        if len(t) < 6 or shouting or PROCEDURAL.match(t) or HEADING.match(t) or t in picked:
+            continue
+        picked.append(t)
+    return picked
+
+
+AGENDA_TEXT_MAX = 1000
+
+
+def add_highlights(event, titles):
+    items = pick_highlights(titles)
+    if items:
+        event["highlights"] = items[:HIGHLIGHT_COUNT]
+        event["highlights_more"] = max(0, len(items) - HIGHLIGHT_COUNT)
+        # Every item, for the search box, so a search finds a meeting by
+        # anything on its agenda, not only the few shown on the card.
+        if len(items) > HIGHLIGHT_COUNT:
+            event["agenda_text"] = " · ".join(items)[:AGENDA_TEXT_MAX]
+
+
+# ---------- agenda PDFs ----------
+# Some portals post the agenda only as a PDF: CivicClerk meetings whose items
+# are just section headings ("Action Items", "Discussion Items") with the
+# real items in the posted agenda file. For soon meetings with nothing else,
+# read the first pages of that file and pull out the items.
+
+PDF_DAYS = 14          # how far ahead to read agendas
+PDF_MAX = 45           # agendas read per night, at most
+PDF_SECONDS = 300      # and no more than five minutes on it
+PDF_BYTES = 8_000_000  # skip anything bigger: a packet, not an agenda
+PDF_PAGES = 4
+PDF_READER = 1         # bump when the item rules change, so agendas are read again
+ITEM_MARK = re.compile(r"^\s*(?:(?P<mark>[IVX]{1,5}|[A-Za-z]|\d{1,2}(?:\.\d{1,2})?)[.)]|\((?:[A-Za-z]|\d{1,2})\)|[–•*-])\s+(?P<text>\S.*)$")
+TIME_ITEM = re.compile(r"^\s*\d{1,2}:\d{2}\s*(?:[ap]\.?m\.?)?\s*[–-]\s*(?P<text>\S.*)$", re.I)
+ITEM_TAIL = re.compile(r"\s*[\(\[](?:action(?: item)?|discussion(?:/action)?|information(?:al)?|possible action|decision|motion)[\)\]]\s*$", re.I)
+ITEM_HEAD = re.compile(r"^(?:(?:action item|discussion item|information item|for possible action)\s*[:\-–]|discussion/(?:decision|action) (?:regarding|on))\s*", re.I)
+# Sections whose items are routine bookkeeping, not decisions to show.
+SECTION_SKIP = re.compile(r"consent|minutes|payables|claims|vouchers|signatures|roll call|public comment|"
+                          r"executive session|adjourn|reports?$|announcements|correspondence", re.I)
+SECTION_FIRST = re.compile(r"business|action|hearing|ordinance|resolution|new|old", re.I)
+PDF_SKIP = re.compile(r"^(moment of silence|invocation|prayer|changes to (the )?agenda|amend(ments)? to (the )?agenda|"
+                      r"approv\w* .*(minutes|agenda|payables|claims|vouchers|consent)|.*\bminutes$|(approve |sign and approve )?claims|"
+                      r"payables|consent (calendar|agenda)|(enter|go) into executive session|executive session|"
+                      r"commissioner reports?|approve time records|business and/or administrative matters|"
+                      r"old business|new business|legal counsel|(meeting )?(open|opening)\b.*|open: call to order|"
+                      r"(notice|agenda) (pursuant|of)\b.*|.*\bminutes\b.*|.*\brcw 42\.30\b.*|"
+                      r"changes (or|and) additions to (the )?agenda|guest welcome|introductions?|action items?\b.*|"
+                      r".*\b(approv|modif)\w*\b.*\bagenda\b.*|the purpose of this meeting\b.*|"
+                      r"next meeting\b.*)", re.I)
+
+
+def pdf_agenda_items(text):
+    """The items on a PDF agenda, as plain lines: numbered, lettered or
+    bulleted lines, with wrapped lines joined back on. Items in routine
+    sections (consent agenda, minutes, vouchers) are left out, and items under
+    business, action or hearing headings come first."""
+    rows, section = [], ""
+    for raw in (text or "").splitlines():
+        line = " ".join(raw.split())
+        if not line or re.match(r"^page \d+( of \d+)?$", line, re.I):
+            continue
+        timed = TIME_ITEM.match(line)
+        m = timed or ITEM_MARK.match(line)
+        if not m:
+            # A continuation of the item above, while it's short of a full line.
+            # A line with its own label ("Staff contact: ...") is not one.
+            if rows and rows[-1][2] and len(rows[-1][1]) < 300 and not rows[-1][1].endswith(")") and ":" not in line:
+                rows[-1][1] += " " + line
+            continue
+        item = m.group("text").strip().lstrip("*").strip()
+        words = item.rstrip(":").split()
+        if timed:
+            section = ""  # a time slot is its own item, not under the heading above
+        heading = not timed and (item.endswith(":") and len(words) <= 5) or (len(words) <= 4 and not re.search(r"\d", item)
+                   and (item.isupper() or HEADING.match(item.rstrip(":")) or SECTION_SKIP.search(item)
+                        or re.match(r"^(\w+ )?(business|items|concerns|matters)$", item, re.I)))
+        if heading:
+            section = item.rstrip(":")
+            rows.append([section, "", False])
+            continue
+        rows.append([section, item, True])
+    out = []
+    for section, item, _ in rows:
+        if not item or (section and SECTION_SKIP.search(section)):
+            continue
+        while ITEM_HEAD.match(item):
+            item = ITEM_HEAD.sub("", item, count=1)
+        item = ITEM_TAIL.sub("", re.sub(r"^\d{1,2}[.)]\s+", "", item)).strip()
+        # Sub-points run on with "o" bullets ("Vacancies o Tribal seats o ..."):
+        # the item is the part before them.
+        item = re.split(r"\s+[o•▪]\s+(?=[A-Z0-9])", item)[0].rstrip(" ;,")
+        # "Red Ridge Village: DF Development LLC is requesting..." -> the name.
+        head, sep, rest = item.partition(": ")
+        if sep and len(head.split()) >= 3 and len(rest) > 60:
+            item = head
+        if PDF_SKIP.match(item) or re.match(r"^[\w ]+\(\d+\)$", item):
+            continue
+        out.append((0 if section and SECTION_FIRST.search(section) else 1, item))
+    return [item for _, item in sorted(out, key=lambda r: r[0])]
+
+
+def pdf_highlights(events, old_events, start_day):
+    """Agenda items from posted agenda PDFs (`_agenda_pdf`), for soon meetings
+    that have none yet. An agenda read on an earlier night is reused while its
+    file is unchanged, and at most PDF_MAX new ones are read a night."""
+    import io
+    import pypdf
+    import time as stopwatch
+    before = {(e["id"], e.get("agenda_src")): e for e in old_events if e.get("agenda_read") == PDF_READER}
+    deadline, read = stopwatch.monotonic() + PDF_SECONDS, 0
+    for e in events:
+        url = e.get("_agenda_pdf") or ""
+        if not url or e.get("highlights") or e.get("cancelled"):
+            continue
+        if datetime.fromisoformat(e["start"]).date() > start_day + timedelta(days=PDF_DAYS):
+            continue
+        old = before.get((e["id"], url))
+        if old:
+            for k in ("highlights", "highlights_more", "agenda_text", "agenda_read", "agenda_src"):
+                if k in old:
+                    e[k] = old[k]
+            continue
+        if read >= PDF_MAX or stopwatch.monotonic() > deadline:
+            continue
+        read += 1
+        try:
+            body = get(url).content
+            if len(body) > PDF_BYTES or not body.startswith(b"%PDF"):
+                continue
+            pages = pypdf.PdfReader(io.BytesIO(body)).pages[:PDF_PAGES]
+            add_highlights(e, pdf_agenda_items("\n".join(pg.extract_text() or "" for pg in pages)))
+            e["agenda_read"], e["agenda_src"] = PDF_READER, url
+        except Exception as exc:  # an unreadable agenda just goes without items
+            print(f"[info] agenda {url}: {type(exc).__name__}: {exc}"[:300], file=sys.stderr)
+    return read
+
+
+def soon(event, start_day):
+    return datetime.fromisoformat(event["start"]).date() <= start_day + timedelta(days=HIGHLIGHT_WINDOW_DAYS)
+
+
+def legistar_highlights(src, events, start_day):
+    for e in events:
+        if e["cancelled"] or not soon(e, start_day) or not e.get("_eid"):
+            continue
+        try:
+            items = get(f"https://webapi.legistar.com/v1/{src['client']}/events/{e['_eid']}/eventitems",
+                        {"AgendaNote": 1, "MinutesNote": 0, "Attachments": 0}).json()
+        except Exception as exc:
+            print(f"[info] {src['id']}: no agenda items for {e['_eid']}: {exc}", file=sys.stderr)
+            continue
+        # When an agenda has items tied to legislative files (bills, resolutions,
+        # hearings), those are the decisions; the rest are headings and notices.
+        filed = [i for i in items if i.get("EventItemMatterFile")]
+        items = sorted(filed or items, key=lambda i: i.get("EventItemAgendaSequence") or 0)
+        add_highlights(e, [i.get("EventItemTitle") or "" for i in items
+                           if (i.get("EventItemMatterType") or "").lower() != "minutes"])
+
+
+def civicclerk_highlights(src, events, start_day):
+    for e in events:
+        if e["cancelled"] or not soon(e, start_day) or not e.get("_agenda"):
+            continue
+        try:
+            meeting = get(f"https://{src['tenant']}.api.civicclerk.com/v1/Meetings/{e['_agenda']}").json()
+        except Exception as exc:
+            print(f"[info] {src['id']}: no agenda for {e['_agenda']}: {exc}", file=sys.stderr)
+            continue
+        if not meeting.get("agendaIsPublish"):
+            continue  # draft agendas are not public yet
+        titles = []
+
+        def walk(items, section=""):
+            for i in items or []:
+                name = i.get("agendaObjectItemName") or ""
+                if i.get("isSection"):
+                    walk(i.get("childItems"), name)
+                    continue
+                if re.search(r"report|minutes|consent", section, re.I):
+                    continue
+                titles.append(name)
+                walk(i.get("childItems"), section)
+
+        walk(meeting.get("items"))
+        add_highlights(e, titles)
+
+
+# ---------- connectors ----------
+
+def parse_clock(text: str):
+    """'5:30 PM' -> time(17, 30). Returns None when there is no usable time."""
+    m = re.match(r"\s*(\d{1,2})(?::(\d{2}))?\s*([AaPp])\.?[Mm]\.?", text or "")
+    if not m:
+        return None
+    hour = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "p" else 0)
+    return time(hour, int(m.group(2) or 0))
+
+
+def normalize_legistar(src, rows, tz):
+    events = []
+    for r in rows:
+        day = datetime.fromisoformat(r["EventDate"]).date()
+        clock = parse_clock(r.get("EventTime"))
+        start = datetime.combine(day, clock or time(0, 0), tz)
+        events.append(make_event(
+            src,
+            title=r.get("EventBodyName") or "Public meeting",
+            start=start,
+            all_day=clock is None,
+            location=r.get("EventLocation") or "",
+            url=r.get("EventInSiteURL") or "",
+            agenda_url=r.get("EventAgendaFile") or "",
+            note=r.get("EventComment") or "",
+            uid=str(r.get("EventId", "")),
+        ))
+        events[-1]["_eid"] = r.get("EventId")
+    return events
+
+
+def fetch_legistar(src, start_day, end_day, tz):
+    flt = (f"EventDate ge datetime'{start_day.isoformat()}' and "
+           f"EventDate le datetime'{end_day.isoformat()}'")
+    rows = get(f"https://webapi.legistar.com/v1/{src['client']}/events",
+               {"$filter": flt, "$orderby": "EventDate"}).json()
+    events = normalize_legistar(src, rows, tz)
+    legistar_highlights(src, events, start_day)
+    return events
+
+
+def normalize_civicclerk(src, rows, tz):
+    events = []
+    for r in rows:
+        if r.get("isDeleted") or r.get("isPublished") is False:
+            continue
+        # CivicClerk labels its times "Z" but they are local wall-clock times
+        # (Lacey's 6 p.m. council meetings come through as 18:00:00Z).
+        raw = (r.get("startDateTime") or "")[:19]
+        if not raw:
+            continue
+        start = datetime.fromisoformat(raw).replace(tzinfo=tz)
+        loc = r.get("eventLocation") or {}
+        place = ", ".join(p for p in [loc.get("address1"), loc.get("address2"), loc.get("city")]
+                          if p) if isinstance(loc, dict) else ""
+        tenant = src["tenant"]
+        events.append(make_event(
+            src,
+            title=r.get("eventName") or r.get("categoryName") or "Public meeting",
+            start=start,
+            location=place,
+            url=f"https://{tenant}.portal.civicclerk.com/event/{r['id']}/overview",
+            note=r.get("eventDescription") or "",
+            uid=str(r["id"]),
+        ))
+        events[-1]["_agenda"] = r.get("agendaId")
+        agenda = next((f for f in r.get("publishedFiles") or []
+                       if (f.get("type") or "").lower() == "agenda" and f.get("fileId")), None)
+        if agenda:
+            # Link the posted agenda, and keep the file itself to read when
+            # the portal's items are only section headings.
+            events[-1]["agenda_url"] = f"https://{tenant}.portal.civicclerk.com/event/{r['id']}/files/agenda/{agenda['fileId']}"
+            events[-1]["_agenda_pdf"] = (f"https://{tenant}.api.civicclerk.com/v1/Meetings/"
+                                         f"GetMeetingFileStream(fileId={agenda['fileId']},plainText=false)")
+    return events
+
+
+def fetch_civicclerk(src, start_day, end_day, tz):
+    flt = (f"startDateTime ge {start_day.isoformat()}T00:00:00Z and "
+           f"startDateTime le {end_day.isoformat()}T23:59:59Z")
+    url = f"https://{src['tenant']}.api.civicclerk.com/v1/Events"
+    params = {"$filter": flt, "$orderby": "startDateTime asc"}
+    rows = []
+    for _ in range(20):  # follow paging, with a hard stop
+        data = get(url, params).json()
+        rows.extend(data.get("value", []))
+        url, params = data.get("@odata.nextLink"), None
+        if not url:
+            break
+    events = normalize_civicclerk(src, rows, tz)
+    civicclerk_highlights(src, events, start_day)
+    return events
+
+
+def normalize_ics(src, ics_text, start_day, end_day, tz):
+    import html as htmllib
+    import icalendar
+    import recurring_ical_events
+
+    cal = icalendar.Calendar.from_ical(ics_text)
+    # Some WordPress calendars publish repeat rules that can't be expanded
+    # (e.g. "COUNT=0"). Drop just those events rather than the whole feed.
+    from dateutil.rrule import rrulestr
+    for comp in list(cal.walk("VEVENT")):
+        rule = comp.get("RRULE")
+        if rule is None:
+            continue
+        try:
+            if "COUNT=0" in rule.to_ical().decode().replace("\\", ""):
+                raise ValueError("empty repeat rule")
+            rrulestr(rule.to_ical().decode(), dtstart=comp["DTSTART"].dt if isinstance(comp["DTSTART"].dt, datetime) else None)
+        except Exception:
+            cal.subcomponents.remove(comp)
+    window_start = datetime.combine(start_day, time(0, 0), tz)
+    window_end = datetime.combine(end_day, time(23, 59), tz)
+    events = []
+    for comp in recurring_ical_events.of(cal).between(window_start, window_end):
+        raw_start = comp["DTSTART"].dt
+        raw_end = comp["DTEND"].dt if comp.get("DTEND") else None
+        all_day = not isinstance(raw_start, datetime)
+
+        def local(value):
+            if value is None:
+                return None
+            if not isinstance(value, datetime):
+                return datetime.combine(value, time(0, 0), tz)
+            return value.astimezone(tz) if value.tzinfo else value.replace(tzinfo=tz)
+
+        title = str(comp.get("SUMMARY", "")).strip()
+        if not title or title.lower() in {"busy", "free", "tentative"}:
+            continue  # published Outlook calendars can hide titles
+        events.append(make_event(
+            src,
+            title=title,
+            start=local(raw_start),
+            end=local(raw_end),
+            all_day=all_day,
+            location=str(comp.get("LOCATION", "")),
+            url=htmllib.unescape(str(comp.get("URL", ""))) or src.get("homepage", ""),
+            uid=str(comp.get("UID", "")),
+        ))
+        events[-1]["_uid"] = str(comp.get("UID", ""))
+    return events
+
+
+def fetch_ics(src, start_day, end_day, tz):
+    return normalize_ics(src, get(src["url"]).content, start_day, end_day, tz)
+
+
+def local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def fields(element) -> dict:
+    """Child elements of an XML node as {name: text}; repeated names become lists."""
+    out: dict = {}
+    for child in element:
+        name, text = local(child.tag), (child.text or "").strip()
+        if name in out:
+            out[name] = (out[name] if isinstance(out[name], list) else [out[name]]) + [text]
+        else:
+            out[name] = text
+    return out
+
+
+def rss_items(xml_text):
+    import xml.etree.ElementTree as ET
+    return [el for el in ET.fromstring(xml_text).iter() if local(el.tag) == "item"]
+
+
+# --- BiblioCommons library events (RSS) ---
+
+CIVIC_TITLE = re.compile(
+    r"civic|\bvot(e|er|ers|ing)\b|election|ballot|legislat|city council|town hall|candidate|"
+    r"citizenship|naturalization|government|public comment|public hearing|budget hearing|"
+    r"board of trustees|community forum|listening session|advocacy", re.I)
+
+
+def library_event_is_civic(title: str, categories: list) -> bool:
+    if "Board Meetings" in categories or CIVIC_TITLE.search(title or ""):
+        return True
+    return "Friends of the Library" in categories and "meeting" in (title or "").lower()
+
+
+def normalize_bibliocommons(src, xml_text, tz):
+    events = []
+    areas = src.get("city_areas", {})
+    for item in rss_items(xml_text):
+        f = fields(item)
+        cats = f.get("category", [])
+        cats = cats if isinstance(cats, list) else [cats]
+        title = f.get("title", "")
+        raw = f.get("start_date_local", "")
+        if not raw or not library_event_is_civic(title, cats):
+            continue
+        all_day = "T" not in raw
+        start = datetime.fromisoformat(raw if not all_day else raw + "T00:00").replace(tzinfo=tz)
+        end_raw = f.get("end_date_local", "")
+        end = datetime.fromisoformat(end_raw).replace(tzinfo=tz) if "T" in end_raw else None
+        loc_el = next((c for c in item if local(c.tag) == "location"), None)
+        loc = fields(loc_el) if loc_el is not None else {}
+        virtual = f.get("is_virtual") == "true"
+        place = ", ".join(p for p in [
+            loc.get("name", ""),
+            " ".join(p for p in [loc.get("number", ""), loc.get("street", "")] if p),
+            loc.get("city", "")] if p)
+        board = "Board Meetings" in cats or re.search(r"trustees|budget hearing", title, re.I)
+        events.append(make_event(
+            src, title=title, start=start, end=end, all_day=all_day,
+            location=("Online" + (" and " + place if place else "")) if virtual else place,
+            url=f.get("link", ""), uid=f.get("guid", "") or f.get("link", ""),
+            category=("hearing" if re.search(r"hearing", title, re.I) else "council") if board else "library",
+            area="countywide" if board else areas.get(loc.get("city", ""), loc.get("city", "") or "countywide"),
+            cancelled=f.get("is_cancelled") == "true",
+        ))
+    return events
+
+
+def fetch_bibliocommons(src, start_day, end_day, tz):
+    import time as clock
+    base = f"https://gateway.bibliocommons.com/v2/libraries/{src['library']}/rss/events"
+    queries = ([{"locations": ",".join(src["locations"])}] if src.get("locations") else []) + \
+        [{"q": q} for q in src.get("searches", [])]
+    found = {}
+    for query in queries:
+        for page in range(1, 31):  # 25 events a page, soonest first
+            xml_text = get(base, {**query, "page": page}).text
+            items = rss_items(xml_text)
+            for e in normalize_bibliocommons(src, xml_text, tz):
+                found[e["id"]] = e
+            starts = [fields(i).get("start_date_local", "")[:10] for i in items]
+            if len(items) < 25 or (starts and min(s for s in starts[-5:] if s) > end_day.isoformat()):
+                break
+            clock.sleep(1)  # be gentle with the library's server
+    return list(found.values())
+
+
+# --- Municode Meetings portal (HTML table of meetings) ---
+
+def normalize_municode(src, html_text, tz):
+    import html as htmllib
+    events = []
+    for row in re.findall(r"<tr\b.*?</tr>", html_text, re.S):
+        when = re.search(r'class="date-display-single"[^>]*content="([^"]+)"', row)
+        title = re.search(r'views-field-title"[^>]*>(.*?)</td>', row, re.S)
+        if not when or not title:
+            continue
+        start = datetime.fromisoformat(when.group(1)).astimezone(tz)
+        agenda = re.search(r'views-field-field-agendas".*?href="([^"]+\.pdf)"', row, re.S)
+        detail = re.search(r'views-field-view-node".*?href="([^"]+)"', row, re.S)
+        name = htmllib.unescape(re.sub(r"<[^>]+>", " ", title.group(1)))
+        url = htmllib.unescape(detail.group(1)) if detail else ""
+        events.append(make_event(
+            src, title=name, start=start,
+            url=(src["url"].rstrip("/") + url) if url.startswith("/") else url,
+            agenda_url=htmllib.unescape(agenda.group(1)) if agenda else "",
+            uid=url or name,
+        ))
+    return events
+
+
+def fetch_municode(src, start_day, end_day, tz):
+    return normalize_municode(src, get(src["url"]).text, tz)
+
+
+# --- WordPress "Modern Events Calendar" RSS (dates in mec:startDate, time in the title) ---
+
+TIME_IN_TITLE = re.compile(r"\b\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?", re.I)
+TIME_RANGE = re.compile(r"\b(\d{1,2}(?::\d{2})?)\s*([ap]\.?m\.?)?\s*[–-]\s*\d{1,2}(?::\d{2})?\s*([ap]\.?m\.?)", re.I)
+LEADING_DATE = re.compile(r"^[A-Z][a-z]+ \d{1,2}(?:\s*[–-]\s*[A-Z][a-z]+ \d{1,2})?, \d{4}\s*[–-]?\s*")
+
+
+def normalize_mec_rss(src, xml_text, tz):
+    import html as htmllib
+    events = []
+    for item in rss_items(xml_text):
+        f = fields(item)
+        day = f.get("startDate", "")
+        if not day:
+            continue
+        raw_title = htmllib.unescape(f.get("title", ""))
+        cancelled = bool(re.search(r"cancel", raw_title, re.I))
+        title = re.sub(r"^\s*(cancel+ed|updated)\s*:\s*", "", raw_title, flags=re.I)
+        title = LEADING_DATE.sub("", title)
+        span = TIME_RANGE.search(title)  # "5:00 – 7:00 PM": the start borrows the end's am/pm
+        if span:
+            clock = parse_clock(f"{span.group(1)} {span.group(2) or span.group(3)}")
+        else:
+            clock_match = TIME_IN_TITLE.search(title)
+            clock = parse_clock(clock_match.group(0)) if clock_match else None
+        # drop ": 4:00 PM" or ": 5:00 – 7:00 PM" but keep any trailing note about where it is held
+        title = re.sub(r":?\s*\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?\s*(?:[–-]\s*\d{1,2}(?::\d{2})?\s*)?[ap]\.?m\.?",
+                       "", title, count=1, flags=re.I).strip(" :–-")
+        description = htmllib.unescape(f.get("description", ""))
+        default_place = src.get("default_location", "")
+        events.append(make_event(
+            src, title=title or raw_title,
+            start=datetime.combine(date.fromisoformat(day), clock or time(0, 0), tz),
+            all_day=clock is None,
+            location=default_place if default_place and src.get("default_location_marker", "") in description else "",
+            url=f.get("link", ""), uid=f.get("guid", "") or f.get("link", ""),
+            cancelled=cancelled,
+        ))
+    return events
+
+
+def fetch_mec_rss(src, start_day, end_day, tz):
+    return normalize_mec_rss(src, get(src["url"]).text, tz)
+
+
+# --- Granicus govAccess city sites: calendar RSS, with the date and time in the title ---
+# e.g. "City Council (11/17/2026 7:00 p.m. - 10:00 p.m.)"
+
+GOVACCESS_TITLE = re.compile(
+    r"^(?P<name>.*?)\s*\((?P<day>\d{1,2}/\d{1,2}/\d{4}|[A-Z][a-z]+ \d{1,2}, \d{4})"
+    r"(?:\s+(?P<start>\d{1,2}:\d{2}\s*[ap]\.?m\.?)(?:\s*-\s*(?P<end>\d{1,2}:\d{2}\s*[ap]\.?m\.?))?)?"
+    r"(?:\s*-\s*[A-Z][a-z]+ \d{1,2}, \d{4})?\)\s*$", re.I)
+
+
+def govaccess_day(text: str) -> date:
+    for fmt in ("%m/%d/%Y", "%B %d, %Y"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            pass
+    raise ValueError(text)
+
+
+def normalize_govaccess_rss(src, xml_text, tz):
+    import html as htmllib
+    events = []
+    for item in rss_items(xml_text):
+        f = fields(item)
+        m = GOVACCESS_TITLE.match(htmllib.unescape(f.get("title", "")))
+        if not m:
+            continue
+        day = govaccess_day(m.group("day"))
+        start_clock = parse_clock(m.group("start")) if m.group("start") else None
+        end_clock = parse_clock(m.group("end")) if m.group("end") else None
+        name = m.group("name")
+        cancelled = bool(re.search(r"cancel", name, re.I))
+        name = re.sub(r"\s*[-–]\s*cancel+ed\s*$", "", name, flags=re.I)
+        events.append(make_event(
+            src, title=name,
+            start=datetime.combine(day, start_clock or time(0, 0), tz),
+            end=datetime.combine(day, end_clock, tz) if end_clock else None,
+            all_day=start_clock is None,
+            url=f.get("link", ""), uid=f.get("link", "") or name,
+            cancelled=cancelled,
+        ))
+    return events
+
+
+def fetch_govaccess_rss(src, start_day, end_day, tz):
+    return normalize_govaccess_rss(src, get(src["url"]).text, tz)
+
+
+# --- CivicPlus (CivicEngage) county and city sites: one iCal feed per calendar category ---
+# Categories are picked by hand in sources.yml; holidays and office closures
+# that the sites copy into every category are dropped.
+
+CLOSURE_TITLE = re.compile(r"holiday|clos(ed|ure)|thanksgiving|christmas|new year|day observed|\bday$", re.I)
+
+
+CIVICPLUS_TITLE = re.compile(r'id="eventTitle_(\d+)"')
+CIVICPLUS_CLOCK = re.compile(r"(\d{1,2}):(\d{2})\s*([AP]M)", re.I)
+CIVICPLUS_DAY = re.compile(r"([A-Z][a-z]+ \d{1,2}, \d{4})")
+
+
+def _clock(h, mi, ap):
+    return time(int(h) % 12 + (12 if ap.upper() == "PM" else 0), int(mi))
+
+
+def normalize_civicplus(src, page_html, tz, site, cat):
+    """Events from a CivicPlus calendar page (Calendar.aspx?CID=...). Sites use
+    two layouts: a list (one <li> per event) and a month grid with a pop-up per
+    event. Both carry, per event, a title tagged eventTitle_<id> and a visible
+    date line ("December 1, 2026, 5:30 PM - 8:00 PM"), so those are read; the
+    schema.org markup some sites add supplies the place."""
+    import html as htmllib
+
+    def text(fragment):
+        return " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", fragment)).replace("\u2009", " ").split())
+
+    marks = [(m.start(), m.group(1)) for m in CIVICPLUS_TITLE.finditer(page_html)]
+    blocks = {}
+    for i, (pos, eid) in enumerate(marks):
+        nxt = next((p for p, e in marks[i + 1:] if e != eid), len(page_html))
+        if eid not in blocks:
+            blocks[eid] = page_html[pos:nxt]
+        elif nxt > pos:
+            blocks[eid] += page_html[pos:nxt]
+    events = []
+    for eid, block in blocks.items():
+        head = re.search(r'id="eventTitle_\d+"[^>]*>(.*?)</h3>', block, re.S)
+        title = text(head.group(1)) if head else ""
+        if not title:
+            name = re.search(r'itemprop="name">([^<]*)<', block)
+            title = text(name.group(1)) if name else ""
+        line = re.search(r'<div class="date">(.*?)</div>', block, re.S)
+        line = text(line.group(1)) if line else ""
+        day = CIVICPLUS_DAY.search(line)
+        if not title or not day:
+            continue
+        try:
+            d = datetime.strptime(day.group(1), "%B %d, %Y").date()
+        except ValueError:
+            continue
+        clocks = CIVICPLUS_CLOCK.findall(line)
+        start = datetime.combine(d, _clock(*clocks[0]) if clocks else time(0, 0), tz)
+        end = None
+        if len(clocks) >= 2 and len(CIVICPLUS_DAY.findall(line)) == 1:
+            end = datetime.combine(d, _clock(*clocks[1]), tz)
+            if end <= start:
+                end = None
+        place = re.search(r'itemprop="location".*?itemprop="name">(.*?)</span>', block, re.S)
+        location = text(place.group(1)) if place else ""
+        if location.lower() in ("event location", "location"):
+            location = ""
+        if not location:
+            shown = re.search(r'class="eventLocation[^"]*">(.*?)</div>\s*</div>', block, re.S)
+            location = text(shown.group(1)).lstrip("@ ").strip() if shown else ""
+        street = re.search(r'itemprop="streetAddress">([^<]*)<', block)
+        street = text(street.group(1)) if street else ""
+        if street and not re.match(r"p\.?\s*o\.?\s*box", street, re.I) and street not in location:
+            location = f"{location}, {street}" if location else street
+        events.append(make_event(
+            src, title=title, start=start, end=end, all_day=not clocks, location=location,
+            url=f"{site}/Calendar.aspx?EID={eid}", uid=f"civicplus-{eid}",
+        ))
+    return events
+
+
+CIVICPLUS_SHORT_CLOCK = re.compile(r"(\d{1,2})(?::(\d{2}))?\s*([ap])", re.I)
+
+
+def normalize_civicplus_json(src, items, tz, site):
+    """Events from CivicPlus's newer calendar (/m/calendar), which loads them
+    as JSON from /m/calendar/Home/MonthEvents. The end time is only in the
+    display string ("5:30p - 8p")."""
+    import html as htmllib
+    events = []
+    for it in items:
+        props = it.get("extendedProps") or {}
+        title = " ".join(htmllib.unescape(it.get("title") or "").split())
+        try:
+            start = datetime.fromisoformat(it["start"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        start = start.replace(tzinfo=tz) if start.tzinfo is None else start.astimezone(tz)
+        all_day = bool(it.get("allDay"))
+        end = None
+        if it.get("end"):
+            try:
+                end = datetime.fromisoformat(it["end"])
+                end = end.replace(tzinfo=tz) if end.tzinfo is None else end.astimezone(tz)
+            except ValueError:
+                end = None
+        elif not all_day:
+            clocks = CIVICPLUS_SHORT_CLOCK.findall(props.get("time") or "")
+            if len(clocks) >= 2:
+                h, mi, ap = clocks[1]
+                end = start.replace(hour=int(h) % 12 + (12 if ap.lower() == "p" else 0), minute=int(mi or 0))
+        if end is not None and (end <= start or all_day):
+            end = None
+        link = props.get("navigationUrl") or f"/m/calendar/event/detail/{it.get('id')}"
+        events.append(make_event(
+            src, title=title, start=start, end=end, all_day=all_day,
+            location=" ".join(htmllib.unescape(props.get("location") or "").split()),
+            url=urljoin(site + "/", link), uid=f"civicplus-{it.get('id')}",
+        ))
+    return [e for e in events if e["title"]]
+
+
+def fetch_civicplus(src, start_day, end_day, tz):
+    """CivicPlus calendar pages. (Since October 2026 CivicPlus sites ask
+    automated readers to stay out of their iCalendar feed, so the public
+    calendar page itself is read instead.)"""
+    site = src["site"].rstrip("/")
+    seen, events = set(), []
+    for cat in src["categories"]:
+        first = get(f"{site}/Calendar.aspx", {"CID": cat, "startDate": start_day.strftime("%m/%d/%Y"),
+                                               "endDate": end_day.strftime("%m/%d/%Y")})
+        if "/m/calendar" in first.url:
+            # The site has moved to CivicPlus's newer calendar, which loads
+            # its events as JSON.
+            items = get(f"{site}/m/calendar/Home/MonthEvents",
+                        {"startDate": start_day.isoformat(), "endDate": end_day.isoformat(), "cat": cat}).json()
+            for e in normalize_civicplus_json(src, items, tz, site):
+                if e["id"] not in seen and not CLOSURE_TITLE.search(e["title"]):
+                    seen.add(e["id"])
+                    events.append(e)
+            continue
+        pages = [first.text]
+        if "showDetailsBox" in pages[0]:
+            # Month-grid sites show one month per page whatever range is asked
+            # for, so read each month in the window.
+            month = date(start_day.year, start_day.month, 1)
+            while True:
+                month = (month + timedelta(days=32)).replace(day=1)
+                if month > end_day:
+                    break
+                pages.append(get(f"{site}/Calendar.aspx", {"CID": cat, "month": month.month,
+                                                            "year": month.year}).text)
+        found = [e for page in pages for e in normalize_civicplus(src, page, tz, site, cat)]
+        for e in found:
+            if e["id"] in seen or CLOSURE_TITLE.search(e["title"]):
+                continue
+            seen.add(e["id"])
+            events.append(e)
+    return events
+
+
+# --- PrimeGov public portals (upcoming meetings list) ---
+
+def normalize_primegov(src, rows, tz):
+    tenant = src["tenant"]
+    events = []
+    for r in rows:
+        raw = (r.get("dateTime") or "")[:19]
+        if not raw:
+            continue
+        start = datetime.fromisoformat(raw).replace(tzinfo=tz)  # local wall-clock time
+        agenda = ""
+        for d in r.get("documentList") or []:
+            if d.get("templateName", "").lower().endswith("agenda") and d.get("templateId"):
+                agenda = f"https://{tenant}.primegov.com/Portal/Meeting?meetingTemplateId={d['templateId']}"
+                break
+        events.append(make_event(
+            src, title=(r.get("title") or "Public meeting").strip(), start=start,
+            location=r.get("location") or "",
+            url=f"https://{tenant}.primegov.com/public/portal",
+            agenda_url=agenda, uid=str(r.get("id", "")),
+        ))
+    return events
+
+
+def fetch_primegov(src, start_day, end_day, tz):
+    rows = get(f"https://{src['tenant']}.primegov.com/api/v2/PublicPortal/ListUpcomingMeetings").json()
+    return normalize_primegov(src, rows, tz)
+
+
+# --- CivicWeb (iCompass) portals: the meeting schedule's JSON service ---
+
+def civicweb_site(src):
+    """CivicWeb portals live at <tenant>.civicweb.net. Diligent Community
+    portals (*.diligent.community, *.community.highbond.com,
+    *.community.diligentoneplatform.com) run the same software; give those as
+    `site`, e.g. https://skps.diligent.community."""
+    return (src.get("site") or f"https://{src['tenant']}.civicweb.net").rstrip("/")
+
+
+def normalize_civicweb(src, rows, tz):
+    site = civicweb_site(src)
+    events = []
+    for r in rows:
+        raw = r.get("MeetingDateTime") or ""
+        if not raw:
+            continue
+        start = datetime.strptime(raw[:16], "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+        # Names end with the date ("Planning Commission - Dec 17 2026"); the site shows its own.
+        name = re.sub(r"\s*-\s*\d{1,2} [A-Z][a-z]{2} \d{4}$|\s*-\s*[A-Z][a-z]{2} \d{1,2} \d{4}$", "", r.get("Name") or "")
+        # The meeting's page on the portal, where its agenda and packet are posted.
+        events.append(make_event(
+            src, title=name or "Public meeting", start=start,
+            location=r.get("MeetingLocation") or "",
+            url=f"{site}/Portal/MeetingInformation.aspx?Org=Cal&Id={r.get('Id')}",
+            uid=str(r.get("Id", "")),
+        ))
+    return events
+
+
+def fetch_civicweb(src, start_day, end_day, tz):
+    # Read like every other source: robots.txt only when RESPECT_ROBOTS is on.
+    url = f"{civicweb_site(src)}/Services/MeetingsService.svc/meetings"
+    rows = get(url, {"from": start_day.isoformat(), "to": end_day.isoformat(), "loadmore": "false"}).json()
+    return normalize_civicweb(src, rows, tz)
+
+
+# --- Regular schedules entered by hand ("2nd and 4th Wednesday, 2 p.m.") ---
+# For public bodies that publish a standing schedule but no feed. Each event
+# says it comes from the regular schedule, so people check before they go.
+
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+SCHEDULE_NOTE = ("From the regular meeting schedule the host publishes. Meetings can be cancelled "
+                 "or moved, so check the host's page before you go.")
+
+
+def schedule_dates(rule: str, start_day: date, end_day: date):
+    """'2nd, 4th Wednesday' or 'last Monday' -> matching dates in the window."""
+    m = re.match(r"\s*(?P<nths>[\w ,and]+?)\s+(?P<wd>monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*$",
+                 rule, re.I)
+    if not m:
+        raise ValueError(f"bad schedule rule: {rule}")
+    weekday = WEEKDAYS.index(m.group("wd").lower())
+    wanted = set()
+    for word in re.findall(r"1st|2nd|3rd|4th|5th|first|second|third|fourth|fifth|last", m.group("nths").lower()):
+        wanted.add({"1st": 1, "first": 1, "2nd": 2, "second": 2, "3rd": 3, "third": 3,
+                    "4th": 4, "fourth": 4, "5th": 5, "fifth": 5, "last": -1}[word])
+    day = start_day
+    while day <= end_day:
+        if day.weekday() == weekday:
+            nth = (day.day - 1) // 7 + 1
+            last = (day + timedelta(days=7)).month != day.month
+            if nth in wanted or (-1 in wanted and last):
+                yield day
+        day += timedelta(days=1)
+
+
+DATED_LINK = re.compile(r'<a[^>]+href="([^"]+\.pdf)"[^>]*>\s*([A-Z][a-z]+ \d{1,2},\s*\d{4})\s*</a>')
+
+
+def dated_agendas(page_html, base):
+    """{date: pdf address} from a page that lists agenda packets as dated links
+    ("November 3,2026")."""
+    from urllib.parse import urljoin
+    found = {}
+    for href, label in DATED_LINK.findall(page_html):
+        try:
+            day = datetime.strptime(re.sub(r",\s*", ", ", label), "%B %d, %Y").date()
+        except ValueError:
+            continue
+        found.setdefault(day, urljoin(base, href))
+    return found
+
+
+def link_dated_agendas(events):
+    """For scheduled meetings whose host posts agenda packets on one page,
+    attach the packet for that date once it is posted."""
+    pages = {}
+    for e in events:
+        page = e.get("_agenda_page")
+        if not page:
+            continue
+        if page not in pages:
+            try:
+                pages[page] = dated_agendas(get(page).text, page)
+            except Exception as exc:
+                print(f"[info] {e['source']}: agenda page not read: {exc}", file=sys.stderr)
+                pages[page] = {}
+        e["agenda_url"] = pages[page].get(datetime.fromisoformat(e["start"]).date(), "")
+
+
+def thanksgiving(year: int) -> date:
+    d = date(year, 11, 1)
+    return d + timedelta(days=(3 - d.weekday()) % 7 + 21)
+
+
+def fetch_schedule(src, start_day, end_day, tz):
+    events = []
+    for mtg in src["meetings"]:
+        timed = bool(mtg.get("time"))
+        hh, mm = (int(x) for x in mtg["time"].split(":")) if timed else (0, 0)
+        end = None
+        if mtg.get("end"):
+            eh, em = (int(x) for x in mtg["end"].split(":"))
+        if mtg.get("dates"):  # a published list of dates, for bodies whose schedule has exceptions
+            days = [d if isinstance(d, date) else date.fromisoformat(str(d)) for d in mtg["dates"]]
+            days = [d for d in days if start_day <= d <= end_day]
+        else:
+            days = list(schedule_dates(mtg["when"], start_day, end_day))
+            if mtg.get("until"):  # the host has only published its schedule this far
+                last = mtg["until"] if isinstance(mtg["until"], date) else date.fromisoformat(str(mtg["until"]))
+                days = [d for d in days if d <= last]
+            if mtg.get("from"):  # a regular schedule that picks up after a list of posted dates
+                first = mtg["from"] if isinstance(mtg["from"], date) else date.fromisoformat(str(mtg["from"]))
+                days = [d for d in days if d >= first]
+        if mtg.get("holiday_moves_to_next_day"):  # "if a holiday falls on a meeting day, it moves to Tuesday"
+            days = [d + timedelta(days=1) if d in state_holidays(d.year) else d for d in days]
+        elif mtg.get("skip_holidays", True):  # public bodies don't hold regular meetings on legal holidays
+            days = [d for d in days if d not in state_holidays(d.year) and d != thanksgiving(d.year)]
+        for day in days:
+            if day.month in mtg.get("skip_months", []):
+                continue
+            start = datetime.combine(day, time(hh, mm), tz)
+            if mtg.get("end"):
+                end = datetime.combine(day, time(eh, em), tz)
+            events.append(make_event(
+                src, title=mtg["title"], start=start, end=end, all_day=not timed,
+                location=mtg.get("location", ""), url=mtg.get("url", ""),
+                note=SCHEDULE_NOTE + (" " + mtg["note"] if mtg.get("note") else ""),
+                uid=f"{mtg['title']}|{day.isoformat()}", category=mtg.get("category", ""),
+            ))
+            events[-1]["cancelled"] = False  # the note's wording ("can be cancelled") is not a cancellation
+            events[-1]["_scheduled"] = True
+            events[-1]["regular"] = True  # shown on the site as "Usually meets", not a confirmed posting
+            events[-1]["_agenda_page"] = mtg.get("agenda_page", "")
+    link_dated_agendas(events)
+    return events
+
+
+# --- IQM2 (Granicus) meeting portals: the calendar RSS feed ---
+# Items are published agendas and minutes, titled like
+# "City Council - Agenda - Nov 10, 2026 6:00 PM". A meeting shows up once its
+# agenda is posted, so this feed only reaches a week or so ahead.
+
+IQM2_TITLE = re.compile(
+    r"^(?P<body>.+?)\s+-\s+(?P<kind>Agenda|Minutes|Agenda Packet|Summary)\s+-\s+"
+    r"(?P<day>[A-Z][a-z]{2} \d{1,2}, \d{4})\s+(?P<clock>\d{1,2}:\d{2}\s*[AP]M)\s*$")
+
+
+def normalize_iqm2_rss(src, xml_text, tz):
+    import html as htmllib
+    found = {}
+    # The feed is not always well-formed XML (bare "&" in titles), so read the
+    # items with a pattern instead of an XML parser.
+    def tag(block, name):
+        m = re.search(rf"<{name}>\s*(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?\s*</{name}>", block, re.S)
+        return htmllib.unescape(m.group(1)).strip() if m else ""
+
+    for block in re.findall(r"<item\b.*?</item>", xml_text, re.S):
+        m = IQM2_TITLE.match(tag(block, "title"))
+        if not m:
+            continue
+        day = datetime.strptime(m.group("day"), "%b %d, %Y").date()
+        start = datetime.combine(day, parse_clock(m.group("clock")), tz)
+        link = tag(block, "link")
+        e = make_event(src, title=m.group("body"), start=start, url=link, uid=link or m.group("body"))
+        # An agenda and its minutes are two items for one meeting; keep one.
+        found.setdefault(e["id"], e)
+    return list(found.values())
+
+
+def fetch_iqm2_rss(src, start_day, end_day, tz):
+    return normalize_iqm2_rss(src, get(src["url"]).text, tz)
+
+
+# --- BoardBook Premier public pages (a table of posted meetings, each with an agenda page) ---
+# Meetings appear when their agenda is posted, so this reaches a week or so ahead.
+
+BOARDBOOK = "https://meetings.boardbook.org"
+BOARDBOOK_ROW = re.compile(
+    r"<tr class=\"[^\"]*row-for-[^\"]*\">\s*<td>\s*<div>\s*(?P<day>[A-Z][a-z]+ \d{1,2}, \d{4}) at "
+    r"(?P<clock>\d{1,2}:\d{2} [AP]M)\s*-\s*(?P<title>.*?)</div>(?P<rest>.*?)</tr>", re.S)
+BOARDBOOK_ITEM = re.compile(
+    r'<tr class="agenda-item-information agenda-item-children-of-(?P<parent>\d+)"\s+data-agendaitemid="(?P<id>\d+)">'
+    r'.*?name="hasChildren" value="(?P<kids>true|false)".*?<div class="form-check">(?P<text>.*?)</div>', re.S)
+BOARDBOOK_SKIP = re.compile(r"consent|report|executive session|presentation|call to order|pledge|adjourn|"
+                            r"public comment|future agenda", re.I)
+
+
+def boardbook_text(fragment):
+    import html as htmllib
+    return " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", fragment)).split())
+
+
+def tidy_caps(text):
+    """'CITY COUNCIL MEETING' -> 'City Council Meeting'; mixed-case text is left alone."""
+    if text != text.upper():
+        return text
+    small = {"and", "of", "the", "for", "to", "in", "on", "at", "a"}
+    words = [w.lower() if w.lower() in small and i else w.capitalize() for i, w in enumerate(text.split())]
+    return " ".join(words)
+
+
+def normalize_boardbook(src, page, tz):
+    events = []
+    for m in BOARDBOOK_ROW.finditer(page):
+        raw = boardbook_text(m.group("title"))
+        start = datetime.combine(datetime.strptime(m.group("day"), "%B %d, %Y").date(),
+                                 parse_clock(m.group("clock")), tz)
+        rest = m.group("rest")
+        place = [boardbook_text(x) for x in re.findall(r"<span[^>]*id=[\"']?location[^\"'>]*-(?:description|line1)[\"']?[^>]*>(.*?)</span>", rest, re.S)]
+        agenda = re.search(r'href="(/Public/Agenda/\d+\?meeting=(\d+))"', rest)
+        e = make_event(
+            src, title=tidy_caps(raw), start=start, location=", ".join(p for p in place if p),
+            url=(BOARDBOOK + agenda.group(1)) if agenda else f"{BOARDBOOK}/Public/Organization/{src['organization']}",
+            uid=agenda.group(2) if agenda else raw, cancelled=is_cancelled(raw),
+        )
+        e["_agenda"] = (BOARDBOOK + agenda.group(1)) if agenda else ""
+        events.append(e)
+    return events
+
+
+def boardbook_items(page):
+    """The decisions on a BoardBook agenda: items under hearings and business
+    headings, with the numbering and "ACTION ITEM" labels removed. Hearing
+    items are marked as such."""
+    rows = [(m.group("id"), m.group("parent"), m.group("kids") == "true", boardbook_text(m.group("text")))
+            for m in BOARDBOOK_ITEM.finditer(page)]
+    sections = {i: text for i, parent, kids, text in rows if parent == "0"}
+    out = []
+    for i, parent, kids, text in rows:
+        heading = sections.get(parent, "")
+        if kids or (parent == "0") or BOARDBOOK_SKIP.search(heading):
+            continue
+        text = re.sub(r"^\d+(\.[A-Za-z0-9]+)*\.?\s*", "", text)
+        text = re.sub(r"^\(?ACTION ITEM\)?[:\s-]*", "", text).strip()
+        text = re.sub(r"[\s-]*\(?ACTION ITEM\)?$", "", text).strip()
+        if not text:
+            continue
+        out.append(f"Public hearing: {text}" if re.search(r"public hearing", heading, re.I) else text)
+    return out
+
+
+def fetch_boardbook(src, start_day, end_day, tz):
+    events = normalize_boardbook(src, get(f"{BOARDBOOK}/Public/Organization/{src['organization']}").text, tz)
+    for e in events:
+        day = datetime.fromisoformat(e["start"]).date()
+        if e["cancelled"] or not e.get("_agenda") or not (start_day <= day) or not soon(e, start_day):
+            continue
+        try:
+            add_highlights(e, boardbook_items(get(e["_agenda"]).text))
+        except Exception as exc:
+            print(f"[info] {src['id']}: no agenda items for {e['_agenda']}: {exc}", file=sys.stderr)
+    return events
+
+
+# --- LibCal (Springshare) library calendars: the public event list as JSON ---
+# Libraries post everything here, from storytime to trustee meetings. With
+# civic_only set, only the civic ones are kept: trustee and Friends meetings,
+# and titles about voting, government and the like. (The libraries' own
+# "Civil/Social" label turned out to cover book clubs and chess, so it is not
+# used.) Closures are always dropped.
+
+NOT_A_BOARD = re.compile(r"board ?games?|game board|vision boards?|bulletin board|story ?board|"
+                         r"skate ?board|surf ?board|snow ?board|key ?board|dart ?board|board ?walk|"
+                         r"charcuterie|cutting board|board book", re.I)
+
+
+def libcal_is_civic(title, categories):
+    if NOT_A_BOARD.search(title or ""):
+        return bool(CIVIC_TITLE.search(NOT_A_BOARD.sub("", title or "")))
+    if re.search(r"\bboards?\b|trustee", categories + " " + title, re.I):
+        return True
+    if re.search(r"friends of the library", categories + " " + title, re.I) and re.search(r"meeting", title, re.I):
+        return True
+    return bool(CIVIC_TITLE.search(title or ""))
+
+
+def normalize_libcal(src, rows, tz):
+    import html as htmllib
+    only = src.get("only_categories")
+    skip = re.compile(src["skip_titles"], re.I) if src.get("skip_titles") else None
+    counties = src.get("campus_counties", {})
+    seen = {}
+    for r in rows:
+        title = htmllib.unescape(r.get("title") or "").strip()
+        cats = r.get("categories") or ""
+        names = [c.strip() for c in cats.split(",")]
+        if not title or not r.get("startdt") or re.search(r"clos(ed|ure)", cats + " " + title, re.I):
+            continue
+        if only is not None and not any(n in only for n in names):
+            continue
+        if src.get("civic_only") and not libcal_is_civic(title, cats):
+            continue
+        if skip and skip.search(title):
+            continue
+        all_day = bool(r.get("all_day"))
+        start = datetime.strptime(r["startdt"][:16], "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+        end = None
+        if not all_day and r.get("enddt") and r["enddt"][:10] == r["startdt"][:10]:
+            end = datetime.strptime(r["enddt"][:16], "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+        campus = (r.get("campus") or "").strip()
+        room = htmllib.unescape(r.get("location") or "").strip()
+        building = campus if re.search(r"library", campus, re.I) or not campus else f"{campus} Library"
+        board = bool(re.search(r"\bboards?\b|trustee", cats + " " + title, re.I))
+        e = make_event(
+            src, title=title, start=start, end=end, all_day=all_day,
+            location=", ".join(p for p in [building if src.get("civic_only") else "", room] if p)
+                     or src.get("default_location", ""),
+            url=r.get("url") or "", uid=str(r.get("id", "")),
+            category=src.get("default_category") or
+                     (("hearing" if re.search(r"hearing", title, re.I) else "council") if board else "library"),
+            area=src["area"] if board else src.get("campus_areas", {}).get(campus, src["area"]),
+        )
+        if counties.get(campus) and not board:
+            e["county"] = counties[campus]
+        # A district lists one board meeting on several branch calendars; keep the fullest.
+        key = (e["title"], e["start"])
+        if key not in seen or len(e["location"]) > len(seen[key]["location"]):
+            seen[key] = e
+    return list(seen.values())
+
+
+def fetch_libcal(src, start_day, end_day, tz):
+    import time as clock
+    rows = []
+    for page in range(1, 41):  # 20 events a page, soonest first
+        data = get(f"https://{src['host']}/ajax/calendar/list",
+                   {"c": src.get("calendar", -1), "date": "0000-00-00", "perpage": 20, "page": page,
+                    "audience": "", "cats": "", "camps": "", "inc": 0}).json()
+        batch = data.get("results") or []
+        rows.extend(batch)
+        if len(batch) < 20 or batch[-1].get("startdt", "")[:10] > end_day.isoformat():
+            break
+        clock.sleep(0.5)  # be gentle with the library's server
+    return normalize_libcal(src, rows, tz)
+
+
+# --- Library sites on WordPress "Modern Events Calendar": the events feed, page by page ---
+# The time is in mec:startHour ("10:30 am" or "All Day"). Kept to civic programs, like LibCal.
+
+def normalize_mec_library(src, xml_text, tz):
+    import html as htmllib
+    events = []
+    for block in re.findall(r"<item>.*?</item>", xml_text, re.S):
+        def tag(name):
+            m = re.search(rf"<{name}>\s*(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?\s*</{name}>", block, re.S)
+            return htmllib.unescape(htmllib.unescape(m.group(1))).strip() if m else ""
+        title, day, cats = tag("title"), tag("mec:startDate"), tag("mec:category")
+        if not title or not day or re.search(r"\bclosed\b|closure", title, re.I):
+            continue
+        if not libcal_is_civic(title, cats):
+            continue
+        clock_ = parse_clock(tag("mec:startHour"))
+        end_clock = parse_clock(tag("mec:endHour"))
+        d = date.fromisoformat(day)
+        branch = re.match(r"^([A-Z][A-Za-z .']+?)\s+[–-]\s+(.+)$", title)
+        area = src["area"]
+        if branch and branch.group(1) in src.get("branches", []):
+            area, title = branch.group(1), branch.group(2)
+        board = bool(re.search(r"\bboards?\b|trustee", title, re.I))
+        events.append(make_event(
+            src, title=title, start=datetime.combine(d, clock_ or time(0, 0), tz),
+            end=datetime.combine(d, end_clock, tz) if clock_ and end_clock and tag("mec:endDate") == day else None,
+            all_day=clock_ is None, location=tag("mec:location"),
+            url=tag("link"), uid=tag("link") or title,
+            category=("hearing" if re.search(r"hearing", title, re.I) else "council") if board else "library",
+            area=src["area"] if board else area,
+        ))
+    return events
+
+
+def fetch_mec_library(src, start_day, end_day, tz):
+    import time as clock
+    found = {}
+    for page in range(1, 16):  # 10 events a page, soonest first
+        xml_text = get(src["url"], {"paged": page}).text
+        days = re.findall(r"<mec:startDate>(\d{4}-\d{2}-\d{2})</mec:startDate>", xml_text)
+        for e in normalize_mec_library(src, xml_text, tz):
+            found[e["id"]] = e
+        if len(days) < 10 or max(days) > end_day.isoformat():
+            break
+        clock.sleep(0.5)
+    return list(found.values())
+
+
+
+# --- The Events Calendar (WordPress) REST API ---
+
+def normalize_tribe(src, rows, tz):
+    import html as htmllib
+    wanted = set(src.get("categories", []))
+    events = []
+    for r in rows:
+        cats = [c.get("name", "") for c in r.get("categories") or []]
+        if wanted and not wanted.intersection(cats):
+            continue
+        title = htmllib.unescape(r.get("title") or "").strip()
+        if src.get("civic_only") and not libcal_is_civic(title, " ".join(cats)):
+            continue  # library calendars: board meetings and civic programs only
+        all_day = bool(r.get("all_day"))
+        start = datetime.strptime(r["start_date"][:16], "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+        end = datetime.strptime(r["end_date"][:16], "%Y-%m-%d %H:%M").replace(tzinfo=tz) if r.get("end_date") and not all_day else None
+        if end and end.date() != start.date():
+            end = None
+        venue = r.get("venue") if isinstance(r.get("venue"), dict) else {}
+        place = ", ".join(p for p in [htmllib.unescape(venue.get("venue", "") or ""), venue.get("address", "")] if p)
+        title = re.sub(r"\s*\(action items?\)\s*$", "", title, flags=re.I)
+        events.append(make_event(src, title=title, start=start, end=end, all_day=all_day, location=place,
+                                 url=r.get("url", ""), uid=str(r.get("id", "")),
+                                 note=""))
+    return events
+
+
+def fetch_tribe(src, start_day, end_day, tz):
+    rows, url = [], src["site"].rstrip("/") + "/wp-json/tribe/events/v1/events"
+    params = {"per_page": 50, "start_date": start_day.isoformat(), "end_date": end_day.isoformat()}
+    for _ in range(10):
+        data = get(url, params).json()
+        rows.extend(data.get("events", []))
+        url, params = data.get("next_rest_url"), None
+        if not url:
+            break
+    return normalize_tribe(src, rows, tz)
+
+
+# --- evoGov county sites (Bonner, Cassia, Valley): the meetings list as JSON ---
+
+def href_of(fragment, base):
+    from urllib.parse import urljoin
+    m = re.search(r'href=\\?"([^"\\]+)', fragment or "")
+    return urljoin(base, m.group(1)) if m else ""
+
+
+def normalize_evo(src, rows, tz):
+    import html as htmllib
+    base = src["site"].rstrip("/") + "/"
+    events = []
+    for r in rows:
+        m = re.match(r"(\d{2}/\d{2}/\d{4})(?:\s*@\s*(\d{1,2}:\d{2}\s*[AP]M))?", r.get("start_date") or "")
+        if not m:
+            continue
+        day = datetime.strptime(m.group(1), "%m/%d/%Y").date()
+        clock = None if r.get("is_all_day") else parse_clock(m.group(2) or "")
+        place = ", ".join(p for p in [r.get("location") or "", r.get("location_street_address_1") or "",
+                                      r.get("location_city") or ""] if p.strip())
+        e = make_event(
+            src, title=htmllib.unescape(r.get("title") or "").strip(),
+            start=datetime.combine(day, clock or time(0, 0), tz), all_day=clock is None,
+            location=place, url=href_of(r.get("detail_link"), base),
+            agenda_url=href_of((r.get("agenda_links") or [""])[0], base), uid=str(r.get("id", "")),
+            note=htmllib.unescape(re.sub(r"<[^>]+>", " ", r.get("description") or "")),
+        )
+        events.append(e)
+    return events
+
+
+def fetch_evo(src, start_day, end_day, tz):
+    rows = get(src["site"].rstrip("/") + "/meetings/get_list",
+               {"selected_calendar_ids": ",".join(str(c) for c in src["calendars"]),
+                "start_date": start_day.strftime("%m/%d/%Y"), "end_date": end_day.strftime("%m/%d/%Y"),
+                "search": "", "sort_order": "date_start", "current_webpage": "meeting"}).json()
+    return normalize_evo(src, rows, tz)
+
+
+# --- Revize county and city sites: the calendar plugin's JSON ---
+
+def normalize_revize(src, rows, tz):
+    import html as htmllib
+    wanted = src.get("calendars")
+    events = []
+    for r in rows:
+        if wanted and r.get("primary_calendar_name") not in wanted:
+            continue
+        raw = r.get("start") or ""
+        if not raw:
+            continue
+        all_day = "T" not in raw
+        start = datetime.fromisoformat(raw[:19] if not all_day else raw[:10] + "T00:00").replace(tzinfo=tz)
+        end_raw = r.get("end") or ""
+        end = datetime.fromisoformat(end_raw[:19]).replace(tzinfo=tz) if "T" in end_raw and end_raw[:10] == raw[:10] else None
+        url = r.get("url") or ""
+        if re.search(r"goo\.gl/maps|google\.com/maps", url):
+            url = ""
+        events.append(make_event(src, title=htmllib.unescape(r.get("title") or "").strip(), start=start, end=end,
+                                 all_day=all_day, location=htmllib.unescape(r.get("location") or ""),
+                                 url=url, uid=str(r.get("id", "")) + "|" + raw))
+    return events
+
+
+def fetch_revize(src, start_day, end_day, tz):
+    rows = get(src["site"].rstrip("/") + "/_assets_/plugins/revizeCalendar/calendar_data_handler.php",
+               {"webspace": src["webspace"], "relative_revize_url": f"//{src['cms']}.revize.com", "protocol": "https:"}).json()
+    return normalize_revize(src, rows, tz)
+
+
+# --- CivicPlus Agenda Center: agendas as they are posted (no meeting time) ---
+
+AC_ROW = re.compile(r'aria-label="Agenda for ([A-Z][a-z]+ \d{1,2}, \d{4})".*?href="(/AgendaCenter/ViewFile/Agenda/[^"]+)"[^>]*>\s*(.*?)\s*</a>', re.S)
+
+
+def normalize_agendacenter(src, page, tz):
+    import html as htmllib
+    base = src["site"].rstrip("/")
+    m = re.search(rf'id="category-panel-{src["category"]}"(.*?)(?:id="category-panel-\d+"|$)', page, re.S)
+    if not m:
+        raise ValueError(f"agenda category {src['category']} not found")
+    clock = parse_clock(src.get("time", "")) if src.get("time") else None
+    events = []
+    for day, href, title in AC_ROW.findall(m.group(1)):
+        d = datetime.strptime(day, "%B %d, %Y").date()
+        title = htmllib.unescape(re.sub(r"<[^>]+>", "", title)).strip() or src.get("title", "Commissioners meeting")
+        events.append(make_event(src, title=title, start=datetime.combine(d, clock or time(0, 0), tz), all_day=clock is None,
+                                 location=src.get("default_location", ""), url=base + "/AgendaCenter",
+                                 agenda_url=base + href, uid=href))
+    return events
+
+
+def fetch_agendacenter(src, start_day, end_day, tz):
+    return normalize_agendacenter(src, get(src["site"].rstrip("/") + "/AgendaCenter").text, tz)
+
+
+# --- Canyon County Commissioners' agenda: one page per day ---
+
+CANYON_BLOCK = re.compile(r'Start Time</div>\s*<div class="cell-data">\s*([^<]+)</div>.*?End Time</div>.*?<div class="cell-header">\s*(.*?)\s*</div>\s*<div class="cell-data">\s*(?:<pre>(.*?)</pre>)?', re.S)
+
+
+def normalize_canyon_day(src, page, day, tz):
+    import html as htmllib
+    items = []
+    for clock, header, body in CANYON_BLOCK.findall(page):
+        header = htmllib.unescape(re.sub(r"<[^>]+>", "", header)).strip().rstrip(":")
+        if re.match(r"ministerial", header, re.I):
+            continue
+        items.append((parse_clock(clock), header))
+    if not items:
+        return []
+    first = min(c for c, _ in items if c) if any(c for c, _ in items) else None
+    e = make_event(src, title="Board of County Commissioners", start=datetime.combine(day, first or time(0, 0), tz),
+                   all_day=first is None, location=src.get("default_location", ""),
+                   url=f"{src['site'].rstrip('/')}/Agenda/Index?date={day.isoformat()}", uid=day.isoformat(),
+                   category="council")
+    add_highlights(e, [h for _, h in items])
+    return [e]
+
+
+def fetch_canyon_agenda(src, start_day, end_day, tz):
+    import time as clock
+    events = []
+    for i in range(src.get("days_ahead", 21)):
+        day = start_day + timedelta(days=i)
+        if day.weekday() >= 5:
+            continue
+        events += normalize_canyon_day(src, get(f"{src['site'].rstrip('/')}/Agenda/Index", {"date": day.isoformat()}).text, day, tz)
+        clock.sleep(0.5)
+    return events
+
+
+# --- Joomla JEvents "latest events" RSS: titles like "16 Nov 2026 09:00 : Commissioners Meeting" ---
+
+def normalize_jevents(src, xml_text, tz):
+    import html as htmllib
+    events = []
+    for block in re.findall(r"<item>.*?</item>", xml_text, re.S):
+        t = re.search(r"<title>(.*?)</title>", block, re.S)
+        link = re.search(r"<link>(.*?)</link>", block, re.S)
+        m = re.match(r"\s*(\d{1,2} [A-Z][a-z]{2} \d{4})(?:\s+(\d{1,2}:\d{2}))?\s*:\s*(.+)", htmllib.unescape(t.group(1)) if t else "")
+        if not m or CLOSURE_TITLE.search(m.group(3)):
+            continue
+        d = datetime.strptime(m.group(1), "%d %b %Y").date()
+        hh, mm = (int(x) for x in m.group(2).split(":")) if m.group(2) else (0, 0)
+        events.append(make_event(src, title=m.group(3).strip(), start=datetime.combine(d, time(hh, mm), tz),
+                                 all_day=not m.group(2), url=link.group(1).strip() if link else "",
+                                 location=src.get("default_location", ""), uid=link.group(1).strip() if link else m.group(3)))
+    return events
+
+
+def fetch_jevents(src, start_day, end_day, tz):
+    return normalize_jevents(src, get(src["url"]).text, tz)
+
+
+
+# --- CivicPlus "HCMS" (Drupal) county sites: the Upcoming Meetings table ---
+
+def normalize_drupal_meetings(src, page, tz):
+    import html as htmllib
+    from urllib.parse import urljoin
+    events = []
+    for row in re.findall(r"<tr>\s*<td headers=\"view-field-smart-date.*?</tr>", page, re.S):
+        cells = {k: v for k, v in re.findall(r'headers="view-([\w-]+)-table-column"[^>]*>(.*?)</td>', row, re.S)}
+        text = lambda h: " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", re.sub(r'<strong class="tablesaw-cell-label".*?</strong>', "", h or "", flags=re.S))).split())
+        when = text(cells.get("field-smart-date"))
+        m = re.match(r"([A-Z][a-z]{2} \d{1,2}, \d{4})(?:\s*\|\s*(.+))?", when)
+        if not m:
+            continue
+        d = datetime.strptime(m.group(1), "%b %d, %Y").date()
+        clock = parse_clock(m.group(2) or "")
+        view = re.search(r'href="([^"]+)"', cells.get("view-node", ""))
+        agenda = re.search(r'href="([^"]+)"', cells.get("nothing-1", ""))
+        events.append(make_event(src, title=text(cells.get("title")) or "Public meeting",
+                                 start=datetime.combine(d, clock or time(0, 0), tz), all_day=clock is None,
+                                 url=urljoin(src["site"], view.group(1)) if view else src.get("homepage", ""),
+                                 agenda_url=htmllib.unescape(agenda.group(1)) if agenda else "",
+                                 location=src.get("default_location", ""), uid=view.group(1) if view else when))
+    return events
+
+
+def fetch_drupal_meetings(src, start_day, end_day, tz):
+    return normalize_drupal_meetings(src, get(src["site"].rstrip("/") + "/meetings").text, tz)
+
+
+
+# --- Agendas posted as Word-made PDFs on a list page (Gem County) ---
+
+PDF_DAY = re.compile(r"DATE:\s*(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday),\s*([A-Z][a-z]+ \d{1,2}, \d{4})")
+PDF_ITEM = re.compile(r"^\s*(\d{1,2}(?::\d{2})?\s*[AP]\.?M\.?|NOON)\s+(.+)$", re.M)
+ROUTINE = re.compile(r"^(administrative time|lunch|review agenda|prosecuting attorney matters|public walk-in|"
+                     r"consent agenda|minutes|expense claims approval|commissioner room discussion)$", re.I)
+
+
+def sentence_case(text):
+    words = text.split()
+    out = [w if re.search(r"\d", w) else w.lower() for w in words]
+    return (out[0][:1].upper() + out[0][1:] + " " + " ".join(out[1:])).strip() if out else ""
+
+
+def normalize_pdf_agenda(src, text, pdf_url, start_day, end_day, tz):
+    text = re.sub(r"\s*[–-]\s*ACTION\s+ITEM", "", text)
+    days = list(PDF_DAY.finditer(text))
+    events = []
+    for i, m in enumerate(days):
+        d = datetime.strptime(m.group(1), "%B %d, %Y").date()
+        if not (start_day <= d <= end_day):
+            continue
+        body = text[m.end(): days[i + 1].start() if i + 1 < len(days) else len(text)]
+        body = body.split("OTHER MEETINGS:")[0]
+        items = [(clk, " ".join(what.split())) for clk, what in PDF_ITEM.findall(body)]
+        real = [(clk, what) for clk, what in items if not ROUTINE.match(what.strip())]
+        if not real:
+            continue  # a day of administrative time only
+        clock = parse_clock(items[0][0]) or time(9, 0)
+        ev = make_event(src, title=src.get("meeting_title", "Board of County Commissioners"),
+                        start=datetime.combine(d, clock, tz), url=pdf_url, agenda_url=pdf_url,
+                        location=src.get("default_location", ""), category="council", uid=pdf_url + m.group(1))
+        add_highlights(ev, [sentence_case(w) for _, w in real])
+        events.append(ev)
+    return events
+
+
+def fetch_pdf_agendas(src, start_day, end_day, tz):
+    import html as htmllib
+    import io
+    from urllib.parse import urljoin, quote
+    import pypdf
+    page = get(src["list_url"]).text
+    links = [htmllib.unescape(h) for h in re.findall(r'href\s*=\s*"\s*([^"]+?\.pdf)(?:\?[^"]*)?"', page, re.I)
+             if re.search(src.get("link_match", "Agenda"), h, re.I)]
+    events = []
+    for href in links[: src.get("recent", 3)]:
+        # Revize pages set <base> to the site root, so bare file names live there.
+        base = re.search(r"""<base[^>]*href=["']([^"']+)""", page, re.I)
+        url = urljoin(base.group(1) if base else urljoin(src["list_url"], "/"), quote(href, safe="/:"))
+        reader = pypdf.PdfReader(io.BytesIO(get(url).content))
+        text = "\n".join(pg.extract_text() or "" for pg in reader.pages)
+        events += normalize_pdf_agenda(src, text, url, start_day, end_day, tz)
+    return events
+
+
+# --- Daily agenda PDFs listed on one page (Twin Falls County) ---
+
+DAILY_AGENDA_LINK = re.compile(r'href="([^"]*/(?:Monday|Tuesday|Wednesday|Thursday|Friday)-(\d{1,2})\.(\d{1,2})\.(\d{2})[^"/]*\.pdf)"', re.I)
+AGENDA_CLOCK = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*([ap])\.?m\.?", re.I)
+
+
+def normalize_daily_agenda(src, text, day, url, tz):
+    """One commissioners' agenda for one day. Many days only list commissioners
+    attending other groups' meetings; a meeting is listed only when the agenda
+    has action items (marked **), which are the county's own business."""
+    items, first = [], None
+    for raw in text.splitlines():
+        line = " ".join(raw.split())
+        if "**" not in line or re.search(r"Items marked with|^\*\*ACTION ITEM\*\*$|called\.\s*\*\*ACTION ITEM", line, re.I):
+            continue
+        clock = AGENDA_CLOCK.match(line)
+        if clock and first is None:
+            first = _clock(clock.group(1), clock.group(2), clock.group(3) + "m")
+        item = AGENDA_CLOCK.sub("", line).replace("**", "").strip(" .-")
+        if item:
+            items.append(item)
+    if not items:
+        return []
+    ev = make_event(src, title=src.get("meeting_title", "Board of County Commissioners"),
+                    start=datetime.combine(day, first or time(0, 0), tz), all_day=first is None,
+                    location=src.get("default_location", ""), url=src.get("homepage", url), agenda_url=url,
+                    uid=f"agenda-{day.isoformat()}")
+    ev["highlights"] = items[:6]
+    return [ev]
+
+
+def fetch_daily_agendas(src, start_day, end_day, tz):
+    import io
+    import pypdf
+    page = get(src["list_url"]).text
+    events, seen = [], set()
+    for href, mo, dy, yr in DAILY_AGENDA_LINK.findall(page):
+        try:
+            day = date(2000 + int(yr), int(mo), int(dy))
+        except ValueError:
+            continue
+        if not start_day <= day <= end_day or day in seen:
+            continue
+        seen.add(day)
+        url = urljoin(src["list_url"], href)
+        reader = pypdf.PdfReader(io.BytesIO(get(url).content))
+        text = "\n".join(pg.extract_text() or "" for pg in reader.pages)
+        events += normalize_daily_agenda(src, text, day, url, tz)
+    return events
+
+
+# --- Tyler Meeting Manager calendars (Bonneville County) ---
+
+def normalize_tyler_mm(src, items, tz):
+    """Meetings from a Tyler Meeting Manager calendar. Only the meeting types the
+    source lists are kept (a county may also post closures and notices of a
+    commissioner attending someone else's meeting). Types listed under
+    agenda_only show up only once an agenda is posted, which keeps a daily
+    "administrative business" placeholder off the calendar."""
+    import html as htmllib
+    keep = {int(t) for t in src.get("meeting_types", [])}
+    agenda_only = {int(t) for t in src.get("agenda_only", [])}
+    page = src.get("homepage", "")
+    events = []
+    for m in items:
+        kind = m.get("meetingTypeId")
+        if keep and kind not in keep:
+            continue
+        topics = [t for t in (m.get("agendaItemTitles") or []) if t]
+        if kind in agenda_only and not topics:
+            continue
+        try:
+            day = datetime.strptime((m.get("actualStartDate") or "")[:10], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        def clock(value):
+            mt = re.match(r"\s*(\d{1,2}):(\d{2})\s*([AP]M)", value or "", re.I)
+            return _clock(*mt.groups()) if mt else None
+        st, en = clock(m.get("startTime")), clock(m.get("endTime"))
+        start = datetime.combine(day, st or time(0, 0), tz)
+        end = datetime.combine(day, en, tz) if st and en and en > st else None
+        title = " ".join(htmllib.unescape(m.get("meetingTitle") or m.get("meetingTypeName") or "").split())
+        if m.get("canceled"):
+            title += " - CANCELLED"
+        ev = make_event(src, title=title, start=start, end=end, all_day=st is None,
+                        location=" ".join((m.get("location") or "").split()) or src.get("default_location", ""),
+                        url=page, uid=f"tyler-{m.get('id')}")
+        if topics:
+            ev["highlights"] = [" ".join(htmllib.unescape(t).split()) for t in topics[:6]]
+        events.append(ev)
+    return events
+
+
+def fetch_tyler_mm(src, start_day, end_day, tz):
+    import requests
+    url = src["api"].rstrip("/") + "/meetingInformation/getMeetingInformationByDate"
+    check_robots(url)
+    resp = requests.post(url, json={"startDate": start_day.strftime("%m/%d/%Y"), "endDate": end_day.strftime("%m/%d/%Y"),
+                                    "meetingTypeIds": []}, headers={"User-Agent": UA}, timeout=TIMEOUT)
+    resp.raise_for_status()
+    return normalize_tyler_mm(src, resp.json(), tz)
+
+
+# --- "Next meeting" notice on a county page (Lewis County, DNN) ---
+
+def normalize_next_meeting(src, page, page_url, tz):
+    import html as htmllib
+    text = " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", page, flags=re.S | re.I))).split())
+    events = []
+    for m in re.finditer(r"(?:Monday|Tuesday|Wednesday|Thursday|Friday),\s*([A-Z][a-z]+ \d{1,2}, \d{4})\s*-\s*([A-Z][A-Za-z ]{3,60}?)(?=\s+(?:Agenda|Public|Lewis|BOARD|Notices|$))", text):
+        d = datetime.strptime(m.group(1), "%B %d, %Y").date()
+        kind = m.group(2).strip()
+        ev = make_event(src, title=f"{src.get('meeting_title', 'Board of County Commissioners')} ({kind})",
+                        start=datetime.combine(d, time(0, 0), tz), all_day=True, url=page_url,
+                        location=src.get("default_location", ""), category="council", uid=m.group(1) + kind)
+        if "coming soon" not in text.lower():
+            ev["agenda_url"] = page_url
+        events.append(ev)
+    return events
+
+
+def fetch_next_meeting(src, start_day, end_day, tz):
+    return [e for e in normalize_next_meeting(src, get(src["page"]).text, src["page"], tz)
+            if start_day.isoformat() <= e["start"][:10] <= end_day.isoformat()]
+
+
+
+# --- Ada County commissioners: daily agenda PDFs in the county file browser ---
+
+ADA_FILE = re.compile(r'"filterPath":\s*"([^"]*)",\s*"hasChild":\s*\w+,\s*"id":\s*"\d+",\s*"isFile":\s*true,\s*"name":\s*"([^"]+\.pdf)"')
+ADA_ITEM = re.compile(r"(\d{1,2}:\d{2}\s*[AP]M)\s*•\s*(.*?)(?=\d{1,2}:\d{2}\s*[AP]M\s*•|V\.\s*ADJOURNMENT|$)", re.S)
+ADA_SEPARATE = {"open business": "Open_Business", "emergency medical": "EMS_Dist", "public hearing": "Public_Hearing"}
+
+
+def ada_doc_url(src, path):
+    from urllib.parse import urlencode
+    return src["browse"].split("?")[0] + "Home/OpenDocument?" + urlencode({"papp": src["papp"], "doc": path, "puid": "null"})
+
+
+def normalize_ada_daily(src, text, day, files, tz):
+    """files: {name: url} for the same date. Lists only items the agenda marks with * (public, streamed)."""
+    flat = " ".join(text.split())
+    events = []
+    for clock, body in ADA_ITEM.findall(flat):
+        if "*" not in body:
+            continue
+        title = re.sub(r"\(see separate agenda\)|\*", "", body)
+        title = " ".join(title.split()).strip(" -–")
+        hearing = title.lower().startswith("public hearing")
+        if hearing:
+            title = "Public Hearing"
+        key = next((v for k, v in ADA_SEPARATE.items() if k in title.lower()), None)
+        agenda = next((u for n, u in files.items() if key and key.lower() in n.lower() and "audio" not in n.lower()), "")
+        ev = make_event(src, title=f"Board of County Commissioners: {title}" if not title.lower().startswith("board") else title,
+                        start=datetime.combine(day, parse_clock(clock), tz), url=agenda or src["homepage"], agenda_url=agenda,
+                        location=src["hearing_location"] if hearing else src.get("default_location", ""),
+                        category="council", uid=f"{day}{title}")
+        ev["_agenda_doc"] = agenda
+        events.append(ev)
+    return events
+
+
+HEARING_ITEM = re.compile(r"(?:^|\s)\d{1,2}\.\s+[\w-]+(?:\s*-\s*[\w-]+)*,\s*[^:]{2,80}:\s*(.+?\.)", re.S)
+
+
+def fetch_ada_agendas(src, start_day, end_day, tz):
+    import html as htmllib
+    import io
+    import pypdf
+    page = get(src["browse"]).text
+    by_day = {}
+    for folder, name in ADA_FILE.findall(page):
+        m = re.match(r"(\d{2})-(\d{2})-(\d{2})_", name)
+        if not m:
+            continue
+        d = date(2000 + int(m.group(3)), int(m.group(1)), int(m.group(2)))
+        if start_day <= d <= end_day:
+            path = htmllib.unescape(folder).replace("\\\\", "\\") + name
+            by_day.setdefault(d, {})[name] = ada_doc_url(src, path)
+    pdf_text = lambda u: "\n".join(pg.extract_text() or "" for pg in pypdf.PdfReader(io.BytesIO(get(u).content)).pages)
+    events = []
+    for d, files in sorted(by_day.items()):
+        daily = next((u for n, u in files.items() if "_daily" in n.lower()), None)
+        if not daily:
+            continue
+        for ev in normalize_ada_daily(src, pdf_text(daily), d, files, tz):
+            doc = ev.pop("_agenda_doc")
+            if doc and "public_hearing" in doc.lower():
+                items = [" ".join(x.split()) for x in HEARING_ITEM.findall(" ".join(pdf_text(doc).split()))]
+                add_highlights(ev, items)
+            events.append(ev)
+    return events
+
+
+
+# --- eScribe meeting portals ---
+
+ESCRIBE_ITEM = re.compile(r'class="AgendaItemTitle[^"]*"[^>]*>([\s\S]{0,600}?)</div>')
+
+
+def escribe_items(page):
+    import html as htmllib
+    cells = [" ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", c)).split()) for c in ESCRIBE_ITEM.findall(page)]
+    return [cells[i + 1] for i in range(len(cells) - 1) if re.fullmatch(r"\d+\.\d+(\.\d+)?", cells[i])]
+
+
+def normalize_escribe(src, rows, tz):
+    import html as htmllib
+    from urllib.parse import urljoin
+    skip = re.compile(src["skip_meetings"], re.I) if src.get("skip_meetings") else None
+    events = []
+    for r in rows:
+        name = htmllib.unescape(r.get("MeetingName") or "").strip()
+        if skip and skip.search(name):
+            continue
+        start = datetime.strptime(r["StartDate"][:16], "%Y/%m/%d %H:%M").replace(tzinfo=tz)
+        end = datetime.strptime(r["EndDate"][:16], "%Y/%m/%d %H:%M").replace(tzinfo=tz) if r.get("EndDate") else None
+        docs = r.get("MeetingDocumentLink") or []
+        agenda = next((d["Url"] for d in docs if d.get("Type") == "Agenda" and d.get("Format") == "HTML"), "") or \
+            next((d["Url"] for d in docs if d.get("Type") in ("Agenda", "AgendaCover")), "")
+        cancelled = any("cancel" in (d.get("Title") or "").lower() for d in docs)
+        ev = make_event(src, title=name, start=start, end=end if end and end > start else None,
+                        location=r.get("Location") or "", url=r.get("Url") or (urljoin(src["site"], agenda) if agenda else src.get("homepage", src["site"])),
+                        agenda_url=urljoin(src["site"], agenda) if agenda else "", uid=r.get("ID", ""), cancelled=cancelled)
+        ev["_escribe_agenda"] = urljoin(src["site"], agenda) if "Meeting.aspx" in agenda else ""
+        events.append(ev)
+    return events
+
+
+def fetch_escribe(src, start_day, end_day, tz):
+    import requests
+    check_robots(src["site"].rstrip("/") + "/MeetingsCalendarView.aspx/GetCalendarMeetings")
+    resp = requests.post(src["site"].rstrip("/") + "/MeetingsCalendarView.aspx/GetCalendarMeetings",
+                         json={"calendarStartDate": start_day.isoformat(), "calendarEndDate": end_day.isoformat()},
+                         headers={"User-Agent": UA}, timeout=TIMEOUT)
+    resp.raise_for_status()
+    events = normalize_escribe(src, resp.json().get("d", []), tz)
+    for ev in events:
+        page = ev.pop("_escribe_agenda")
+        if page and soon(ev, start_day) and not ev["cancelled"]:
+            try:
+                add_highlights(ev, escribe_items(get(page).text))
+            except Exception as exc:
+                print(f"[info] {src['id']}: agenda not read: {exc}", file=sys.stderr)
+    return events
+
+
+
+# --- Simbli (eBOARDsolutions) school board meeting listings ---
+
+SIMBLI_ROW = re.compile(r"(\d{2}/\d{2}/\d{4})\s*-\s*(\d{1,2}:\d{2}\s*[AP]M)\s+(.+?)\s+(?:Published|UnPublished)\s")
+
+
+def normalize_simbli(src, page, start_day, end_day, tz):
+    import html as htmllib
+    text = " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", page, flags=re.S | re.I))).split())
+    skip = re.compile(src.get("skip_titles", r"notice of (a )?quorum"), re.I)
+    events, seen = [], set()
+    for day_s, clock, title in SIMBLI_ROW.findall(text):
+        d = datetime.strptime(day_s, "%m/%d/%Y").date()
+        if not (start_day <= d <= end_day) or skip.search(title) or (day_s, title) in seen:
+            continue
+        seen.add((day_s, title))
+        events.append(make_event(src, title=title.strip(), start=datetime.combine(d, parse_clock(clock), tz),
+                                 url=src["listing"], location=src.get("default_location", ""), category="school",
+                                 uid=day_s + title))
+    return events
+
+
+def fetch_simbli(src, start_day, end_day, tz):
+    return normalize_simbli(src, get(src["listing"]).text, start_day, end_day, tz)
+
+
+
+# --- A "meeting notice" page listing the next meetings as Date/Time/Location blocks ---
+
+NOTICE_BLOCK = re.compile(r"([A-Z][A-Z &/-]{4,60}?)\s+Date:\s*([A-Z][a-z]+ \d{1,2}, \d{4})\s+Time:\s*(\d{1,2}:\d{2}\s*[AP]\.?M\.?)\s+Location:\s*(.{3,120}?)\s+Agenda")
+
+
+def normalize_notice_page(src, page, tz):
+    import html as htmllib
+    from urllib.parse import urljoin
+    body = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", page, flags=re.S | re.I)
+    text = " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", body)).split())
+    agendas = [urljoin(src["page"], htmllib.unescape(h)) for h, label in re.findall(r'href="([^"]+)"[^>]*>\s*(?:<[^>]+>\s*)*([^<]{2,40})<', body)
+               if label.strip().lower() == "agenda"]
+    events = []
+    for i, (kind, day, clock, place) in enumerate(NOTICE_BLOCK.findall(text)):
+        d = datetime.strptime(day, "%B %d, %Y").date()
+        title = f"{src.get('meeting_title', 'Board of Trustees')}: {kind.strip().title()}"
+        events.append(make_event(src, title=title, start=datetime.combine(d, parse_clock(clock), tz), url=src["page"],
+                                 agenda_url=agendas[i] if i < len(agendas) else "", location=place.strip(),
+                                 category=src.get("category", ""), uid=day + kind))
+    return events
+
+
+def fetch_notice_page(src, start_day, end_day, tz):
+    return [e for e in normalize_notice_page(src, get(src["page"]).text, tz)
+            if start_day.isoformat() <= e["start"][:10] <= end_day.isoformat()]
+
+
+
+# --- Oregon Legislature: its public OData service (OLIS) ---
+# CommitteeMeetings gives each meeting's committee, time, room and agenda;
+# CommitteeAgendaItems gives what's on it (bills and informational items);
+# Committees gives the committee's full name. Everything here is public data
+# the Legislature publishes for reuse.
+
+OLIS_API = "https://api.oregonlegislature.gov/odata/odataservice.svc"
+OLIS = "https://olis.oregonlegislature.gov/liz"
+
+
+def olis_rows(entity, flt):
+    rows, url, params = [], f"{OLIS_API}/{entity}", {"$format": "json", "$filter": flt}
+    for _ in range(20):  # follow paging, with a hard stop
+        data = get(url, params).json()
+        rows.extend(data.get("value", []))
+        url, params = data.get("odata.nextLink") or data.get("@odata.nextLink"), None
+        if not url:
+            break
+        if not url.startswith("http"):
+            url = f"{OLIS_API}/{url}"
+    return rows
+
+
+def committee_title(c, code):
+    if not c:
+        return f"Legislative committee {code}"
+    kind = " ".join((c.get("CommitteeType") or "").split())
+    name = " ".join((c.get("CommitteeName") or "").split())
+    if kind and not kind.lower().endswith((" on", " of")):
+        kind += ":"
+    return " ".join(p for p in [kind, name] if p).replace(" On ", " on ") or code
+
+
+# Notes the Legislature prints on most agendas; they aren't what's being decided.
+OLIS_BOILERPLATE = re.compile(r"^(invited speakers? only|public testimony( will be)? (accepted|taken)|"
+                              r"for information about language access|meeting materials|subject to change|"
+                              r"times? (are|is) approximate)", re.I)
+
+
+def olis_item(i):
+    """One agenda line: 'HB 2001: Public Hearing' or the item's own words."""
+    import html as htmllib
+    note = " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", i.get("Comments") or "")).split())
+    if i.get("MeasurePrefix") and i.get("MeasureNumber"):
+        bill = f"{i['MeasurePrefix'].strip()} {i['MeasureNumber']}"
+        kind = (i.get("MeetingType") or "").strip()
+        return f"{bill}: {kind}" + (f" ({note[:120]})" if note and len(note) < 120 else "")
+    if i.get("ExecutiveAppointee"):
+        return f"Appointment: {i['ExecutiveAppointee']}" + (f", {i['BoardName']}" if i.get("BoardName") else "")
+    return "" if OLIS_BOILERPLATE.search(note) else note
+
+
+def normalize_oregon_legislature(src, meetings, committees, items, tz):
+    events = []
+    for m in meetings:
+        raw = (m.get("MeetingDate") or "")[:19]
+        if not raw:
+            continue
+        start = datetime.fromisoformat(raw).replace(tzinfo=tz)
+        code, session = m.get("CommitteeCode", ""), m.get("SessionKey", "")
+        mine = sorted((i for i in items if i.get("CommitteCode", i.get("CommitteeCode")) == code
+                       and (i.get("MeetingDate") or "")[:16] == raw[:16]), key=lambda i: i.get("PrintOrder") or 0)
+        status = (m.get("MeetingStatus") or "")
+        location = " ".join((m.get("Location") or "").split())
+        if re.fullmatch(r"[HS]R [A-Z0-9]+", location):
+            location = f"Oregon State Capitol, Hearing Room {location[3:]}"
+        events.append(make_event(
+            src, title=committee_title(committees.get((session, code)), code), start=start,
+            location=location,
+            url=f"{OLIS}/{session}/Committees/{code}/Overview",
+            agenda_url=m.get("AgendaUrl") or "",
+            uid=m.get("MeetingGuid") or f"{code}|{raw}",
+            cancelled=bool(re.search(r"cancel", status, re.I)),
+        ))
+        events[-1]["_items"] = [t for t in (olis_item(i) for i in mine) if t and not BILL_LINE.match(t)]
+        bills, seen = [], set()
+        for i in mine:
+            if i.get("MeasurePrefix") and i.get("MeasureNumber"):
+                bid = f"{i['MeasurePrefix'].strip()} {i['MeasureNumber']}"
+                if bid not in seen:
+                    seen.add(bid)
+                    bills.append({"id": bid, "kind": " ".join((i.get("MeetingType") or "").split()), "session": session})
+        if bills:
+            events[-1]["bills"] = bills
+    return events
+
+
+BILL_LINE = re.compile(r"^[A-Z]{2,4} \d+: ")
+
+
+def olis_catchlines(bills):
+    """Each bill's one-line description (OLIS 'CatchLine'), read a few at a time."""
+    out, keys = {}, sorted({(b["session"], b["id"]) for b in bills})
+    for n in range(0, len(keys), 12):
+        chunk = keys[n:n + 12]
+        flt = " or ".join(f"(SessionKey eq '{s}' and MeasurePrefix eq '{i.split()[0]}' and MeasureNumber eq {i.split()[1]})"
+                          for s, i in chunk)
+        for r in olis_rows("Measures", flt):
+            out[(r.get("SessionKey"), f"{(r.get('MeasurePrefix') or '').strip()} {r.get('MeasureNumber')}")] = \
+                " ".join((r.get("CatchLine") or "").split())
+    return out
+
+
+def fetch_oregon_legislature(src, start_day, end_day, tz):
+    window = (f"MeetingDate ge datetime'{start_day.isoformat()}T00:00:00' and "
+              f"MeetingDate le datetime'{end_day.isoformat()}T23:59:59'")
+    meetings = olis_rows("CommitteeMeetings", window)
+    sessions = sorted({m.get("SessionKey") for m in meetings if m.get("SessionKey")})
+    committees = {}
+    for key in sessions:
+        for c in olis_rows("Committees", f"SessionKey eq '{key}'"):
+            committees[(key, c.get("CommitteeCode"))] = c
+    try:
+        items = olis_rows("CommitteeAgendaItems", window)
+    except Exception as exc:
+        print(f"[info] {src['id']}: agenda items not read: {exc}", file=sys.stderr)
+        items = []
+    events = normalize_oregon_legislature(src, meetings, committees, items, tz)
+    every = [b for e in events for b in e.get("bills", [])]
+    if every:
+        try:
+            about = olis_catchlines(every)
+        except Exception as exc:
+            print(f"[info] {src['id']}: bill descriptions not read: {exc}", file=sys.stderr)
+            about = {}
+        for b in every:
+            b["about"] = about.get((b["session"], b["id"]), "")
+    for e in events:
+        if soon(e, start_day):
+            add_highlights(e, e["_items"])
+        tag_legislature(e)
+    return events
+
+
+TOPIC_WORDS = [
+    ("justice", r"crim|justice|judiciary|public safety|community safety|sentenc|prison|\bjails?\b|correction|police|law enforcement|firearm|weapon|offender|felon|incarcerat|\bcourts?\b|judge|judicial|juvenile|parole|probation|reentry|\bbail\b|prosecut|public defense|victim|impaired driving|controlled substance|restitution|community custody|clemency|pardon|detention|warrant|legal financial obligation"),
+    ("housing", r"housing|homeless|tenant|landlord|\brent|evict|zoning|dwelling|mobile home|manufactured home|condominium|residential"),
+    ("education", r"school|student|teacher|educat|college|universit|tuition|early learning|child care|childcare|apprentice|higher ed|postsecondary"),
+    ("health", r"health|medical|hospital|behavioral|\bmental|substance use|opioid|fentanyl|medicaid|pharma|prescription|nurs|physician|long-term care|long term care|dental|disease|vaccin|overdose"),
+    ("elections", r"election|ballot|\bvot|campaign|redistrict|initiative|referend|public records|open public meeting|state government|ethics|lobby|secretary of state|civic"),
+    ("environment", r"environment|climate|energy|electric|utilit|carbon|emission|pollut|water|salmon|wildlife|\bfish|forest|wildfire|solar|nuclear|data center|recycl|waste|agricultur|\bfarm|livestock|pesticide|natural resource|orca|shoreline|parks?\b"),
+    ("transportation", r"transport|highway|\broads?\b|vehicle|driver|transit|ferr|\brail|bicycl|traffic|\btoll|aviation|airport|freight"),
+    ("budget", r"\btax|budget|appropriat|revenue|fiscal|\bbonds?\b|\blevy|levies|capital budget|ways (?:&|and) means|(?<!campaign )finance|pension|retire"),
+    ("labor", r"worker|employ|wage|labor|union|collective bargain|paid leave|paid family|unemployment|workplace|overtime"),
+    ("families", r"child|famil|foster|human services|food assistance|disabilit|senior|aging|veteran|domestic violence|public assistance|poverty"),
+    ("tribes", r"tribe|tribal|\bindian|native american|indigenous"),
+    ("business", r"consumer|business|commerce|insurance|\bbank|financial|privacy|artificial intelligence|technology|broadband|cannabis|liquor|gambling|\bdata\b|trade|economic development|small business"),
+    ("local", r"\bcount(?:y|ies)\b|\bcit(?:y|ies)\b|municipal|port district|special district|local government|annexation"),
+]
+TOPIC_RE = [(k, re.compile(r, re.I)) for k, r in TOPIC_WORDS]
+# Committees that weigh the cost of nearly everything shouldn't tag every
+# bill they hear as a budget bill.
+FISCAL_COMMITTEE = re.compile(r"appropriations|ways (?:&|and) means|\bfinance\b|capital budget", re.I)
+
+
+def topics_for(text):
+    return [k for k, r in TOPIC_RE if r.search(text or "")]
+
+
+def tag_legislature(e):
+    """Topic keys on the meeting and on each of its bills."""
+    committee = re.sub(r"\(.*?\)", "", e["title"])
+    from_committee = topics_for(committee)
+    found = list(from_committee)
+    for b in e.get("bills", []):
+        own = topics_for(b.get("about", ""))
+        b["topics"] = own or ([] if FISCAL_COMMITTEE.search(committee) else from_committee)
+        found += b["topics"]
+    for h in e.get("highlights", []):
+        found += topics_for(h)
+    keys = [k for k, _ in TOPIC_WORDS]
+    e["topics"] = sorted(set(found), key=keys.index)
+    return e
+
+
+
+# --- Granicus agenda feeds and Apptegy school sites (ported from CivicsWA) ---
+
+GRANICUS_TITLE = re.compile(r"^(?P<name>.*?)\s*[-–]\s*(?P<date>[A-Z][a-z]{2,8}\.? \d{1,2},? \d{4})(?:\s+(?P<clock>\d{1,2}:\d{2}\s*[AaPp]\.?[Mm]\.?))?\s*$")
+
+
+def granicus_parts(item, tz):
+    """Granicus writes pubDate's hour on a 12-hour clock with no AM or PM
+    (a 5:30 p.m. meeting reads 05:30), so prefer <gran:pubDateParts>, whose
+    yr/mo/day/hr/min attributes are the meeting's local 24-hour time."""
+    for child in item:
+        if local(child.tag) == "pubDateParts":
+            a = child.attrib
+            try:
+                return datetime(int(a["yr"]), int(a["mo"]), int(a["day"]),
+                                int(a.get("hr", 0)), int(a.get("min", 0)), tzinfo=tz)
+            except (KeyError, ValueError):
+                return None
+    return None
+
+
+def normalize_granicus(src, xml_text, tz):
+    import html as htmllib
+    from email.utils import parsedate_to_datetime
+    events = []
+    for item in rss_items(xml_text):
+        f = fields(item)
+        title = htmllib.unescape(f.get("title", "")).strip()
+        m = GRANICUS_TITLE.match(title)
+        when = granicus_parts(item, tz)
+        if when is None and f.get("pubDate"):
+            try:
+                when = parsedate_to_datetime(f["pubDate"]).astimezone(tz)
+            except (TypeError, ValueError):
+                when = None
+        if m:
+            day = datetime.strptime(m.group("date").replace(".", "").replace(",", ""), "%b %d %Y" if len(m.group("date").split()[0].rstrip(".")) == 3 else "%B %d %Y").date()
+            clock = parse_clock(m.group("clock")) if m.group("clock") else (when.time() if when and when.date() == day and when.time() != time(0, 0) else None)
+            name = m.group("name")
+        elif when:
+            day, clock, name = when.date(), (when.time() if when.time() != time(0, 0) else None), title
+        else:
+            continue
+        events.append(make_event(
+            src, title=name, start=datetime.combine(day, clock or time(0, 0), tz), all_day=clock is None,
+            url=f.get("link", ""), uid=f.get("guid") or f.get("link") or title,
+        ))
+    return events
+
+
+def fetch_granicus(src, start_day, end_day, tz):
+    xml_text = get(f"https://{src['tenant']}.granicus.com/ViewPublisherRSS.php",
+                   {"view_id": src["view_id"], "mode": "agendas"}).text
+    return [e for e in normalize_granicus(src, xml_text, tz)
+            if start_day <= datetime.fromisoformat(e["start"]).date() <= end_day]
+
+
+# --- Apptegy (Thrillshare) school district sites ---
+# District calendars mix school events with board meetings, so sources keep
+# only the titles their "include" pattern matches.
+
+def normalize_apptegy(src, payload, tz):
+    events = []
+    for r in payload.get("events") or []:
+        try:
+            start = datetime.strptime(r["formatted_start"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+            end = datetime.strptime(r["formatted_end"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz) if r.get("formatted_end") else None
+        except (KeyError, TypeError, ValueError):
+            continue
+        all_day = bool(r.get("all_day"))
+        events.append(make_event(
+            src, title=r.get("title") or "", start=start, end=None if all_day or end == start else end,
+            all_day=all_day, location=r.get("venue") or r.get("address") or "",
+            url=src.get("homepage", ""), uid=f"apptegy-{r.get('id')}-{r.get('formatted_start')}",
+        ))
+    return events
+
+
+def fetch_apptegy(src, start_day, end_day, tz):
+    events, seen = [], set()
+    for page in range(1, 9):
+        payload = get(f"https://thrillshare-cmsv2.services.thrillshare.com/api/v4/o/{src['org']}/cms/events",
+                      {"locale": "en", "page_no": page}).json()
+        batch = normalize_apptegy(src, payload, tz)
+        if not batch:
+            break
+        for e in batch:
+            day = datetime.fromisoformat(e["start"]).date()
+            if e["id"] not in seen and start_day <= day <= end_day:
+                seen.add(e["id"])
+                events.append(e)
+        if datetime.fromisoformat(batch[-1]["start"]).date() > end_day:
+            break
+    return events
+
+
+CONNECTORS = {"legistar": fetch_legistar, "civicclerk": fetch_civicclerk, "ics": fetch_ics,
+              "bibliocommons": fetch_bibliocommons, "municode": fetch_municode, "mec_rss": fetch_mec_rss,
+              "govaccess_rss": fetch_govaccess_rss, "civicplus": fetch_civicplus, "tyler_mm": fetch_tyler_mm, "daily_agendas": fetch_daily_agendas,
+              "primegov": fetch_primegov, "civicweb": fetch_civicweb,
+              "schedule": fetch_schedule, "iqm2_rss": fetch_iqm2_rss, "boardbook": fetch_boardbook,
+              "libcal": fetch_libcal, "mec_library": fetch_mec_library, "tribe": fetch_tribe,
+              "evo": fetch_evo, "revize": fetch_revize, "agendacenter": fetch_agendacenter,
+              "canyon_agenda": fetch_canyon_agenda, "jevents": fetch_jevents,
+              "drupal_meetings": fetch_drupal_meetings, "pdf_agendas": fetch_pdf_agendas,
+              "next_meeting": fetch_next_meeting, "ada_agendas": fetch_ada_agendas,
+              "escribe": fetch_escribe, "simbli": fetch_simbli,
+              "notice_page": fetch_notice_page, "oregon_legislature": fetch_oregon_legislature,
+              "granicus": fetch_granicus, "apptegy": fetch_apptegy}
+
+
+# ---------- outputs ----------
+
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def safe_link(url, base=""):
+    """A full http(s) address, or "" for anything else (javascript:, mailto:,
+    data:, junk). Relative paths are resolved against the host's site."""
+    url = CONTROL_CHARS.sub("", (url or "").strip())
+    if not url:
+        return ""
+    if base and not re.match(r"[a-z][a-z0-9+.-]*:", url, re.I):
+        url = urljoin(base.rstrip("/") + "/", url)
+    if not re.match(r"https?://[^\s\"'<>]+$", url, re.I):
+        return ""
+    return url
+
+
+def clean_event(e, src):
+    """Sanitize one event in place before it's written anywhere. Event text
+    comes from dozens of outside sites, so nothing is trusted as-is."""
+    base = src.get("site") or src.get("homepage") or ""
+    for key in ("url", "agenda_url"):
+        if key in e:
+            e[key] = safe_link(e[key], base)
+    for key, value in list(e.items()):
+        if isinstance(value, str) and key not in ("url", "agenda_url"):
+            e[key] = CONTROL_CHARS.sub("", value)
+        elif key == "highlights" and isinstance(value, list):
+            e[key] = [CONTROL_CHARS.sub("", str(h)) for h in value]
+    if not e.get("url"):
+        e["url"] = safe_link(src.get("homepage", "")) or safe_link(base)
+
+
+def ics_escape(text: str) -> str:
+    return (text or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\\n")
+
+
+def ics_fold(line: str) -> str:
+    """RFC 5545 says lines over 75 bytes are folded onto continuation lines."""
+    out, cur = [], b""
+    for ch in line:
+        b = ch.encode("utf-8")
+        if len(cur) + len(b) > (75 if not out else 74):
+            out.append(cur.decode("utf-8"))
+            cur = b""
+        cur += b
+    out.append(cur.decode("utf-8"))
+    return "\r\n ".join(out)
+
+
+
+# --- "What's new" feeds (Atom), one per county plus the Legislature ---
+# Each entry is a change worth hearing about: a meeting newly on the calendar,
+# an agenda newly posted, or a cancellation. data/seen.json remembers what was
+# already announced, so feed readers and email services only see real news.
+
+def carry_over_seen(events, old_events, seen):
+    """When a connector changes how it identifies meetings, the same meeting
+    gets a new id. Match it to last night's listing (same source, start and
+    name) and keep its history, so the feeds don't announce it as new."""
+    def fingerprint(e):
+        return (e["source"], e["start"], " ".join(e["title"].lower().split()))
+    old_ids = {fingerprint(e): e["id"] for e in old_events}
+    for e in events:
+        old = old_ids.get(fingerprint(e))
+        if e["id"] not in seen and old and old in seen:
+            seen[e["id"]] = dict(seen[old])
+
+
+def update_seen(events, seen, today, baseline=False):
+    """baseline=True (first run): record what's already on the calendar as old
+    news, dated 0000-00-00, so it never shows up in the feeds."""
+    news = []
+    stamp = "0000-00-00" if baseline else today
+    for e in events:
+        if e.get("regular"):
+            continue  # "usually meets" placeholders aren't news
+        rec = seen.setdefault(e["id"], {"first": stamp})
+        if rec["first"] == stamp and "listed" not in rec:
+            rec["listed"] = stamp
+            news.append(("new", stamp, e))
+        if e.get("agenda_url") and "agenda" not in rec:
+            rec["agenda"] = stamp
+            news.append(("agenda", stamp, e))
+        if e.get("cancelled") and "cancelled" not in rec:
+            rec["cancelled"] = stamp
+            news.append(("cancelled", stamp, e))
+    return news
+
+
+def write_feed(path, title, items, site, stamp):
+    from xml.sax.saxutils import escape
+
+    def x(text):  # safe in element text and in double-quoted attributes
+        return escape(CONTROL_CHARS.sub("", str(text)), {'"': "&quot;"})
+    label = {"new": "New meeting", "agenda": "Agenda posted", "cancelled": "Cancelled"}
+    entries = []
+    for kind, day, e in items[:200]:
+        when = e["start"][:10] + ("" if e.get("all_day") else " " + e["start"][11:16])
+        link = safe_link(e.get("agenda_url") if kind == "agenda" else "") or safe_link(e.get("url")) or site
+        summary = f"{e['host']} · {when} ({e.get('tz', '')})" + (f" · {e['location']}" if e.get("location") else "")
+        if e.get("highlights"):
+            summary += " · On the agenda: " + "; ".join(e["highlights"][:4])
+        entries.append(f"""  <entry>
+    <id>tag:{DOMAIN},2026:{e['id']}:{kind}</id>
+    <title>{x(label[kind] + ': ' + e['title'] + ' (' + when + ')')}</title>
+    <updated>{day}T12:00:00Z</updated>
+    <link href="{x(link)}"/>
+    <summary>{x(summary)}</summary>
+  </entry>""")
+    path.write_text(f"""<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>{x(title)}</title>
+  <subtitle>New meetings, newly posted agendas and cancellations, from {SITE}</subtitle>
+  <id>{x(site)}</id>
+  <link href="{x(site)}"/>
+  <updated>{stamp}</updated>
+  <author><name>{SITE} (BarNone)</name></author>
+{chr(10).join(entries)}
+</feed>
+""")
+
+
+def write_ics(events, path: Path, stamp: datetime, name: str = STATE_NAME):
+    utc = ZoneInfo("UTC")
+    fmt = "%Y%m%dT%H%M%SZ"
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", f"PRODID:-//{SITE}//Public meetings//EN",
+             f"X-WR-CALNAME:{SITE} {name}"]
+    for e in events:
+        start = datetime.fromisoformat(e["start"])
+        lines += ["BEGIN:VEVENT", f"UID:{e['id']}@{SITE.lower()}", f"DTSTAMP:{stamp.astimezone(utc).strftime(fmt)}"]
+        if e["all_day"]:
+            lines += [f"DTSTART;VALUE=DATE:{start.strftime('%Y%m%d')}"]
+        else:
+            end = datetime.fromisoformat(e["end"]) if e["end"] else start + timedelta(hours=1)
+            lines += [f"DTSTART:{start.astimezone(utc).strftime(fmt)}",
+                      f"DTEND:{end.astimezone(utc).strftime(fmt)}"]
+        summary = ("CANCELLED: " if e["cancelled"] else "") + f"{e['title']} ({e['host']})"
+        lines += [f"SUMMARY:{ics_escape(summary)}", f"LOCATION:{ics_escape(e['location'])}"]
+        if safe_link(e.get("url")):
+            lines.append(f"URL:{safe_link(e['url'])}")
+        if e["cancelled"]:
+            lines.append("STATUS:CANCELLED")
+        lines.append("END:VEVENT")
+    lines.append("END:VCALENDAR")
+    path.write_text("\r\n".join(ics_fold(l) for l in lines) + "\r\n", encoding="utf-8")
+
+
+def apply_source_rules(src, events):
+    """Per-source tidying set in sources.yml.
+
+    include / exclude: keep only, or drop, events whose titles match a pattern
+      (a district calendar that also carries school holidays and concerts).
+    category: file everything from this source under one category (a school
+      board's "Regular Meeting" doesn't say "school"); hearings stay hearings.
+    drop_uncategorized: leave out anything that doesn't read as a meeting or
+      hearing (office closures, conferences, staff events on a shared calendar).
+    default_category: for feeds that only carry meetings, file the ones whose
+      names don't say so under this category.
+    force_category: file everything from this source under one category
+      (the Legislature's own calendar).
+    """
+    if src.get("include"):
+        keep = re.compile(src["include"], re.I)
+        events = [e for e in events if keep.search(e["title"])]
+    if src.get("exclude"):
+        drop = re.compile(src["exclude"], re.I)
+        events = [e for e in events if not drop.search(e["title"])]
+    if src.get("force_category"):
+        for e in events:
+            e["category"] = src["force_category"]
+    if src.get("category"):
+        for e in events:
+            if e["category"] != "hearing":
+                e["category"] = src["category"]
+    if src.get("default_category"):
+        for e in events:
+            if e["category"] == "other":
+                e["category"] = src["default_category"]
+    if src.get("drop_uncategorized"):
+        events = [e for e in events if e["category"] != "other"]
+    return events
+
+
+def with_regular_schedule(src, posted, start_day, end_day, tz):
+    """Fill in a body's published regular schedule behind what it has posted.
+
+    Some boards post each meeting only a week or so ahead (BoardBook), but
+    publish the whole year's dates. A source can carry both: its feed, and a
+    "regular_schedule" list written like a schedule source's "meetings". A
+    scheduled date shows as "Usually meets" until the body posts anything for
+    that day; then the posting, with its agenda, takes its place.
+    """
+    if not src.get("regular_schedule"):
+        return posted
+    taken = {e["start"][:10] for e in posted}
+    usual = fetch_schedule({**src, "meetings": src["regular_schedule"]}, start_day, end_day, tz)
+    usual = apply_source_rules({k: v for k, v in src.items() if k in ("category", "force_category", "default_category")}, usual)
+    return posted + [e for e in usual if e["start"][:10] not in taken]
+
+
+def county_slug(county: str) -> str:
+    return re.sub(r"[^a-z]+", "-", county.lower()).strip("-")
+
+
+def load_previous_status() -> dict:
+    try:
+        return {s["id"]: s for s in json.loads((OUT / "status.json").read_text())["sources"]}
+    except Exception:
+        return {}
+
+
+def main() -> int:
+    cfg = yaml.safe_load((ROOT / "pipeline" / "sources.yml").read_text())
+    default_tz = cfg["timezone"]
+    now = datetime.now(ZoneInfo(default_tz))
+    start_day, end_day = now.date(), now.date() + timedelta(days=cfg["window_days"])
+    previous = load_previous_status()
+    try:
+        old_events = json.loads((OUT / "events.json").read_text())["events"]
+    except Exception:
+        old_events = []
+
+    all_events, statuses = [], []
+    for src in cfg["sources"]:
+        status = {"id": src["id"], "name": src["name"], "homepage": src.get("homepage", ""),
+                  "county": src["county"], "area": src.get("area", ""),
+                  "checked": now.isoformat(timespec="seconds")}
+        src.setdefault("timezone", default_tz)
+        tz = ZoneInfo(src["timezone"])
+        try:
+            found = CONNECTORS[src["type"]](src, start_day, end_day, tz)
+            found = [e for e in found if start_day <= datetime.fromisoformat(e["start"]).date() <= end_day]
+            found = apply_source_rules(src, found)
+            found = with_regular_schedule(src, found, start_day, end_day, tz)
+            status.update(ok=True, count=len(found), last_success=status["checked"], error="", failing_since="")
+            # A source that answers but lists nothing is suspicious, not fine.
+            status["state"] = "ok" if found else "quiet"
+            # The first night it went quiet, so a long silence can be flagged (alerts.py).
+            status["quiet_since"] = "" if found else (
+                previous.get(src["id"], {}).get("quiet_since") or now.date().isoformat())
+        except RobotsBlocked as exc:
+            # The site asks automated readers to stay out. List none of its
+            # meetings and let the pages link to its own agenda portal instead.
+            # Not an outage, so no alert.
+            found = []
+            status.update(ok=True, count=0, state="link", quiet_since="", failing_since="",
+                          last_success="", error=str(exc)[:300])
+        except Exception as exc:  # one bad source must not sink the rest
+            # Keep showing what we had, so a one-night outage doesn't blank a city.
+            # Not when the site's robots.txt now asks us to stay out, though:
+            # then we stop showing what we can no longer check.
+            found = [] if isinstance(exc, RobotsBlocked) else [
+                e for e in old_events if e["source"] == src["id"]
+                and datetime.fromisoformat(e["start"]).date() >= start_day]
+            status.update(ok=False, count=len(found), state="failing", quiet_since="",
+                          failing_since=previous.get(src["id"], {}).get("failing_since") or now.date().isoformat(),
+                          last_success=previous.get(src["id"], {}).get("last_success", ""),
+                          error=f"{type(exc).__name__}: {exc}"[:300])
+            print(f"[warn] {src['id']}: {status['error']}", file=sys.stderr)
+        all_events.extend(found)
+        statuses.append(status)
+
+    # Clean-ups the nightly checks pointed at:
+    # - a feed that lists the same meeting twice (same source, start and name)
+    # - meetings "at midnight", which in these feeds means no time was given
+    # - office closures ("Closed for Thanksgiving"), which some calendars mix in
+    closure = re.compile(r"^\s*(office(s)?\s+)?closed\b|\boffices? closed\b|\bclosed for\b", re.I)
+    # - links that aren't full web addresses, and stray control characters,
+    #   which break the feeds and calendar files (see clean_event)
+    by_id = {src["id"]: src for src in cfg["sources"]}
+    seen, cleaned = set(), []
+    for e in all_events:
+        clean_event(e, by_id.get(e["source"], {}))
+        if not e["title"] or closure.search(e["title"]):
+            continue
+        key =(e["source"], e["start"], " ".join(e["title"].lower().split()))
+        if key in seen:
+            continue
+        seen.add(key)
+        if not e.get("all_day") and e["start"][11:16] == "00:00":
+            e["all_day"] = True
+        cleaned.append(e)
+    all_events = cleaned
+
+    # A regular-schedule source can name the feeds it stands in for ("yield_to").
+    # On any day one of those feeds lists a meeting, the placeholder is dropped.
+    real_days = {}
+    for e in all_events:
+        if not e.get("_scheduled"):
+            real_days.setdefault(e["source"], set()).add(e["start"][:10])
+    all_events = [e for e in all_events if not (e.get("_scheduled") and any(
+        e["start"][:10] in real_days.get(other, set()) for other in by_id.get(e["source"], {}).get("yield_to", [])))]
+
+    read = pdf_highlights(all_events, old_events, start_day)
+    print(f"[info] read {read} agenda PDFs", file=sys.stderr)
+    for e in all_events:
+        for k in [k for k in e if k.startswith("_")]:
+            del e[k]
+    unique = {e["id"]: e for e in all_events}
+    events = sorted(unique.values(), key=lambda e: (e["start"], e["host"], e["title"]))
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    stamp = now.isoformat(timespec="seconds")
+    (OUT / "events.json").write_text(json.dumps({"generated": stamp, "events": events}, indent=1))
+    (OUT / "status.json").write_text(json.dumps({"generated": stamp, "sources": statuses}, indent=1))
+    # One subscribable calendar per county, one for the Legislature
+    # (statewide.ics) and one with everything (oregon.ics).
+    (OUT / "ics").mkdir(exist_ok=True)
+    write_ics(events, OUT / "ics" / f"{STATE['slug']}.ics", now, STATE_NAME)
+    for county in sorted({e["county"] for e in events} | {s["county"] for s in statuses}):
+        # Regional bodies (Metro) list every county they serve in "counties".
+        mine = [e for e in events if e["county"] == county or county in e.get("counties", [])]
+        label = f"{STATE_NAME} Legislature" if county == "Statewide" else f"{county} County"
+        write_ics(mine, OUT / "ics" / f"{county_slug(county)}.ics", now, label)
+
+    # What's-new feeds. News from the last 30 days, newest first.
+    seen_path = OUT / "seen.json"
+    try:
+        seen = json.loads(seen_path.read_text())
+    except Exception:
+        seen = {}
+    first_run = not seen
+    carry_over_seen(events, old_events, seen)
+    today_s = now.date().isoformat()
+    update_seen(events, seen, today_s, baseline=first_run)
+    cutoff = (now.date() - timedelta(days=30)).isoformat()
+    live = {e["id"]: e for e in events}
+    seen = {k: v for k, v in seen.items() if k in live or max(v.values()) >= cutoff}
+    seen_path.write_text(json.dumps(seen, indent=0, sort_keys=True))
+    news = []
+    for eid, rec in seen.items():
+        e = live.get(eid)
+        if not e:
+            continue
+        for kind in ("listed", "agenda", "cancelled"):
+            if kind in rec and rec[kind] >= cutoff:
+                news.append(("new" if kind == "listed" else kind, rec[kind], e))
+    news.sort(key=lambda n: (n[1], n[2]["start"]), reverse=True)
+    (OUT / "feeds").mkdir(exist_ok=True)
+    write_feed(OUT / "feeds" / f"{STATE['slug']}.xml", f"{SITE}: what's new across {STATE_NAME}", news, f"https://{DOMAIN}/", stamp)
+    for county in sorted({e["county"] for e in events}):
+        label = f"the {STATE_NAME} Legislature" if county == "Statewide" else f"{county} County"
+        write_feed(OUT / "feeds" / f"{county_slug(county)}.xml", f"{SITE}: what's new in {label}",
+                   [n for n in news if n[2]["county"] == county or county in n[2].get("counties", [])],
+                   f"https://{DOMAIN}/", stamp)
+
+    for s in statuses:
+        print(f"{s['state']:8} {s['count']:4}  {s['name']}")
+    print(f"total {len(events)} events through {end_day}")
+    # Fail the run only when every source failed, so the nightly job goes red.
+    return 1 if statuses and not any(s["ok"] for s in statuses) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

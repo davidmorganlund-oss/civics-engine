@@ -1,0 +1,15 @@
+# Settings the shared Civics engine (github.com/davidmorganlund-oss/civics-engine)
+# reads for this site. Everything else about how calendars are read lives in
+# the engine; the calendars themselves are listed in pipeline/sources.yml.
+site: CivicsOR
+domain: civicsor.org
+state: Oregon
+abbr: OR
+slug: oregon               # name of the all-state calendar and feed (ics/oregon.ics)
+timezone: America/Los_Angeles
+tz_labels:
+  America/Los_Angeles: PT
+  America/Boise: MT        # most of Malheur County
+# Oregon legal holidays (ORS 187.010) that fall on fixed dates or Mondays.
+# Thanksgiving is a Thursday, so it never moves a Monday meeting.
+holidays: ["01-01", "mon 1 3", "mon 2 3", "last mon 5", "06-19", "07-04", "mon 9 1", "11-11", "12-25"]
