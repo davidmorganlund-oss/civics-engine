@@ -34,7 +34,7 @@ ENGINE = Path(__file__).resolve().parents[1]
 SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/engage.html", "/legislature.html", "/legislature.js",
          "/reps.html", "/reps.js", "/districts.js", "/privacy.html", "/about.html", "/coverage.html", "/coverage.js",
          "/federal.html", "/federal.js", "/disaster.html", "/disaster.js", "/hearings.html", "/hearings.js",
-         "/local.js", "/es/", "/es/index.html", "/es/reps.html", "/es/engage.html", "/es/about.html",
+         "/spotlight.js", "/data/calendar.json", "/es/hearings.html", "/local.js", "/es/", "/es/index.html", "/es/reps.html", "/es/engage.html", "/es/about.html",
          "/es/privacy.html", "/fonts/inter-latin-400-normal.woff2", "/fonts/inter-latin-600-normal.woff2",
          "/fonts/source-serif-4-latin-700-normal.woff2", "/fonts/barlow-condensed-latin-500-normal.woff2",
          "/icon-192.png", "/barnone-phoenix.png", "/manifest.webmanifest", "/app-install.js", "/icon-512.png",
@@ -44,24 +44,30 @@ FONTS = ('<link rel="preload" href="{up}fonts/inter-latin-400-normal.woff2" as="
          '<link rel="preload" href="{up}fonts/source-serif-4-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>')
 REPORT = "admin@barnoneinc.org"
 
-# Navigation, in order. Each entry: key, page, English label, English short
-# label (phones), Spanish label, Spanish short label, whether a Spanish page
-# exists for it. A page a state doesn't have is left out (state.yml pages.nav).
-NAV = [
-    ("calendar", "index.html", "Community Calendar", "Calendar", "Calendario comunitario", "Calendario", True),
-    ("engage", "engage.html", "Engage", None, "Participe", None, True),
-    ("legislature", "legislature.html", "Legislature", None, "Legislatura (en inglés)", "Legislatura", False),
-    ("reps", "reps.html", "My representatives", "My reps", "Mis representantes", "Mis reps", True),
-]
-# Footer links: key, page, English, Spanish, whether a Spanish page exists
-# (an English-only page is linked from /es/ too, marked "en inglés").
+# Navigation. Each entry: key, page, English label, English short label
+# (phones), Spanish label, Spanish short label for a page with no Spanish
+# version (then marked "en inglés"), and Spanish label when there is one.
+# Which entries a site shows, in what order, is state.yml pages.nav; which
+# pages have a Spanish version is pages.spanish.
+NAV = {
+    "calendar": ("index.html", "Community Calendar", "Calendar", "Calendario comunitario", "Calendario"),
+    "engage": ("engage.html", "Engage", None, "Participe", None),
+    "legislature": ("legislature.html", "Legislature", None, "Legislatura (en inglés)", "Legislatura"),
+    "hearings": ("hearings.html", "Legislature", None, "Legislatura (en inglés)", "Legislatura"),
+    "federal": ("federal.html", "Congress", None, "Congreso (en inglés)", "Congreso"),
+    "reps": ("reps.html", "My representatives", "My reps", "Mis representantes", "Mis reps"),
+}
+SPANISH_LABEL = {"legislature.html": "Legislatura", "hearings.html": "Legislatura", "federal.html": "Congreso"}
+# Footer links: key, page, English, Spanish when there's a Spanish page, and
+# when there isn't (linked from /es/ too, marked "en inglés").
 FOOTER = [
-    ("about", "about.html", "About", "Acerca de {site}", True),
-    ("coverage", "coverage.html", "Coverage", "Cobertura (en inglés)", False),
-    ("federal", "federal.html", "Congress", "Congreso (en inglés)", False),
-    ("disaster", "disaster.html", "Disaster help", "Ayuda en desastres (en inglés)", False),
-    ("privacy", "privacy.html", "Privacy", "Privacidad", True),
+    ("about", "about.html", "About", "Acerca de {site}", "About (en inglés)"),
+    ("coverage", "coverage.html", "Coverage", "Cobertura", "Cobertura (en inglés)"),
+    ("federal", "federal.html", "Congress", "Congreso", "Congreso (en inglés)"),
+    ("disaster", "disaster.html", "Disaster help", "Ayuda en desastres", "Ayuda en desastres (en inglés)"),
+    ("privacy", "privacy.html", "Privacy", "Privacidad", "Privacy (en inglés)"),
 ]
+SPANISH = ["index.html", "engage.html", "reps.html", "about.html", "privacy.html"]
 
 
 class Site:
@@ -76,6 +82,7 @@ class Site:
         self.out = root / "site"
         self.nav = self.cfg.get("nav") or [k for k, *_ in NAV]
         self.footer_links = self.cfg.get("footer") or ["about", "privacy"]
+        self.spanish = set(self.cfg.get("spanish") or SPANISH)
         self.written: list[str] = []
 
     # ---------- the parts of every page ----------
@@ -88,7 +95,7 @@ class Site:
             f"{self.name}: Participe, {self.place}." if es_card else f"{self.name}: Get Engaged, {self.place}.")
         ga = self.cfg["analytics"]
         return f'''<!doctype html>
-<html lang="{lang}">
+<html lang="{lang}"{f' data-base="{up}"' if up else ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -132,9 +139,12 @@ class Site:
         switch = (f'\n  <a class="lang-switch" href="{alt}" lang="{"en" if es else "es"}" hreflang="{"en" if es else "es"}">{"English" if es else "Español"}</a>'
                   if alt else "")
         links = []
-        by_key = {n[0]: n for n in NAV}
-        for key, href, en, en_s, sp, sp_s, has_es in (by_key[k] for k in self.nav):
+        for key in self.nav:
+            href, en, en_s, sp, sp_s = NAV[key]
+            has_es = href in self.spanish
             label, short = (sp, sp_s) if es else (en, en_s)
+            if es and has_es:
+                label, short = SPANISH_LABEL.get(href, sp), (None if href in SPANISH_LABEL else sp_s)
             cur = ' aria-current="page"' if key == current else ""
             target = href
             if href == "index.html":  # the calendar by its folder address, the one search engines index
@@ -168,13 +178,13 @@ class Site:
                   f'<span>A service of <strong>BarNone, Inc.</strong></span></a> An independent nonprofit. {self.name} is not a government website, '
                   'is not affiliated with any government agency, and does not speak for any public office.</p>')
         links = []
-        for key, href, en, sp, has_es in FOOTER:
+        for key, href, en, sp, sp_en in FOOTER:
             if key not in self.footer_links:
                 continue
-            if es and has_es:
+            if es and href in self.spanish:
                 links.append(f'<a href="{up}es/{href}">{sp.format(site=self.name)}</a>')
             elif es:
-                links.append(f'<a href="{up}{href}" hreflang="en">{sp}</a>')
+                links.append(f'<a href="{up}{href}" hreflang="en">{sp_en}</a>')
             else:
                 links.append(f'<a href="{up}{href}">{en}</a>')
             if key == "privacy":
@@ -322,7 +332,7 @@ class Site:
         jump to it and nothing on the page sits outside a landmark."""
         for page in self.out.rglob("*.html"):
             text = page.read_text()
-            label = "Introducción" if '<html lang="es">' in text else "Introduction"
+            label = "Introducción" if '<html lang="es"' in text else "Introduction"
             fixed = re.sub(r'<section class="hero', f'<section aria-label="{label}" class="hero', text)
             if fixed != text:
                 page.write_text(fixed)

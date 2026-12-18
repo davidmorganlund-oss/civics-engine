@@ -8,6 +8,26 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('/sw.js').catch(function () { /* the site works without it */ });
   });
 }
+// Offline, the app shows the meetings it last saved; say so up top.
+(function () {
+  function offlineNote() {
+    var bar = document.querySelector('.notice');
+    if (!bar) return;
+    var note = document.getElementById('offline-note');
+    if (navigator.onLine) { if (note) note.remove(); return; }
+    if (note) return;
+    note = document.createElement('strong');
+    note.id = 'offline-note';
+    note.style.display = 'block';
+    note.textContent = document.documentElement.lang === 'es'
+      ? 'Sin conexión: mostrando las reuniones guardadas en este dispositivo. Pueden estar desactualizadas.'
+      : 'You’re offline. Showing the meetings saved on this device, which may be out of date.';
+    bar.appendChild(note);
+  }
+  window.addEventListener('online', offlineNote);
+  window.addEventListener('offline', offlineNote);
+  document.addEventListener('DOMContentLoaded', offlineNote);
+})();
 (function () {
   var installed = function () { return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; };
   var tip = function () { return document.getElementById('app-tip'); };
