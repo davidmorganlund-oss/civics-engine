@@ -70,7 +70,7 @@ def test_civicclerk_keeps_the_agenda_file_to_read():
     a, b = build.normalize_civicclerk(src, rows, TZ)
     assert a["_agenda_pdf"] == ("https://tigardor.api.civicclerk.com/v1/Meetings/"
                                 "GetMeetingFileStream(fileId=7685,plainText=false)")
-    assert a["agenda_url"] == "https://tigardor.portal.civicclerk.com/event/3639/files/agenda/7685"
+    assert a["agenda_url"] == "https://tigardor.portal.civicclerk.com/event/3639/files"
     assert "_agenda_pdf" not in b and not b["agenda_url"]
 
 

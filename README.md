@@ -23,6 +23,14 @@ Everything else lives here, so a fix made once reaches all three sites.
   out-of-date calendars
 - `civics/checks.py`: nightly data checks and the Monday link check
 - `civics/state.py`: loads the site's `state.yml`
+
+## Settings in state.yml
+
+    site, domain, state, abbr, slug   names and addresses
+    timezone, tz_labels                the state's time zones and their labels
+    holidays                           legal holidays that move a regular meeting
+    respect_robots                     read robots.txt before every request (true/false)
+    robots_blocked                     a blocked source shows as "link" or "failing"
 - `tests/<state>/`: connector tests, run once per state (`CIVICS_STATE=or`)
 
 ## How a site uses it
@@ -41,12 +49,13 @@ for every state first:
 
     pip install -r requirements.txt
     CIVICS_STATE=or python -m pytest -q tests/or
+    CIVICS_STATE=id python -m pytest -q tests/id
 
 ## Status (December 2026)
 
 Moving the three sites onto the engine, one at a time:
 
 1. CivicsOR: on the engine (branch `shared-engine` in its repository)
-2. CivicsID: next; its connectors get merged in
+2. CivicsID: on the engine (branch `shared-engine`); its connectors are merged in
 3. CivicsWA: after that, with its Congress, disaster-help and coverage pages
 4. Shared pages: the page builder and site scripts, with colors per state

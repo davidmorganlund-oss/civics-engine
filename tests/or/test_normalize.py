@@ -522,7 +522,8 @@ def test_ics_skips_broken_repeat_rules():
     src = {"id": "benewah", "name": "Benewah County", "area": "countywide", "county": "Benewah"}
     tz = ZoneInfo("America/Los_Angeles")
     evs = build.normalize_ics(src, ics, date(2026, 11, 1), date(2026, 12, 31), tz)
-    assert [e["title"] for e in evs] == ["Commissioners Meeting"]
+    # A "COUNT=0" series is read as having no end, not as no meetings.
+    assert [e["title"] for e in evs] == ["Veterans Day", "Commissioners Meeting"]
 
 
 def test_pdf_agenda_and_next_meeting():
