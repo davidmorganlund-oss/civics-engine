@@ -54,9 +54,8 @@ TIMEOUT = 45
 # run past its time limit. No single website gets more than PER_HOST
 # requests at once, so shared platforms (dozens of school districts on one
 # provider) are not hammered.
-# Sources read at once (state.yml workers). CivicsWA reads 8 at a time. CivicsID
-# and CivicsOR read one at a time: many of their cities are CivicPlus sites on
-# shared servers, which stopped answering when eight were read at once (Dec 2026).
+# Sources read at once (state.yml workers). CivicsID reads one at a time: its
+# CivicPlus cities stopped answering when eight were read at once (Dec 2026).
 WORKERS = int(STATE.get("workers", 8))
 PER_HOST = 2
 
