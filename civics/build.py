@@ -799,12 +799,17 @@ def ics_bytes(resp):
 
 def fetch_ics(src, start_day, end_day, tz):
     resp = get(src["url"])
-    if not resp.content.strip() and "ical=1" in src["url"]:
+    try:
+        body = ics_bytes(resp)
+    except NotACalendar:
         # WordPress sites running The Events Calendar ("?ical=1" feeds) sometimes
-        # return a blank page for the iCal export while the plugin's own events
-        # API still answers (Gold Bar, Nov 2026). Read that instead.
-        return fetch_events_calendar_api(src, start_day, end_day, tz)
-    return normalize_ics(src, ics_bytes(resp), start_day, end_day, tz)
+        # answer the iCal export with a blank page or a web page while the
+        # plugin's own events API still answers (Gold Bar, Nov 2026; Lyons,
+        # Dec 2026). Read that instead.
+        if "ical=1" in src["url"]:
+            return fetch_events_calendar_api(src, start_day, end_day, tz)
+        raise
+    return normalize_ics(src, body, start_day, end_day, tz)
 
 
 def fetch_events_calendar_api(src, start_day, end_day, tz):

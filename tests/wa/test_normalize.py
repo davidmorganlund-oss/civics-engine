@@ -522,6 +522,11 @@ def test_blank_events_calendar_feed_falls_back_to_its_api(monkeypatch):
     assert council["location"] == "Gold Bar City Hall, 107 5th St, Gold Bar"
     assert council["url"] == "https://cityofgoldbar.us/event/council-meeting/"
     assert closed["all_day"] and closed["start"].startswith("2026-12-25")
+    # A web page in place of the feed (Lyons, Dec 2026) takes the same way round.
+    calls.clear()
+    monkeypatch.setattr(build, "get", lambda url, params=None, **kw: (
+        calls.append(url), Reply(b"<!doctype html><html>Events</html>") if "ical=1" in url else Reply(data=page))[1])
+    assert len(build.fetch_ics(src, date(2026, 11, 18), date(2027, 1, 17), TZ)) == 2 and len(calls) == 2
 
 
 def test_blank_feed_from_other_hosts_is_still_an_error(monkeypatch):
