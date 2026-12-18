@@ -31,7 +31,7 @@ pages:
   theme_color: "#7A1F2E"
   share_alt: {en: "CivicsID: Get Engaged, Idaho.", es: "CivicsID: Participa, Idaho."}
   alternate_names: [Civics ID, Civics Idaho]
-  nav: [calendar, legislature, federal, engage, reps]
+  nav: [calendar, bills, reps, engage]
   spanish: [index.html, engage.html, reps.html, about.html, privacy.html, coverage.html, disaster.html, federal.html]
   footer: [about, coverage, disaster, privacy]
   # The state's own entries in the disaster page's "More help" card.

@@ -43,7 +43,7 @@ pages:
   theme_color: "#1D5A3B"
   share_alt: {en: "CivicsWA: Get Engaged, Washington.", es: "CivicsWA: Participe, Washington."}
   alternate_names: [Civics WA, Civics Washington]
-  nav: [calendar, hearings, federal, engage, reps]
+  nav: [calendar, bills, reps, engage]
   footer: [about, coverage, disaster, privacy]
   spanish: [index.html, engage.html, reps.html, about.html, privacy.html, coverage.html, disaster.html, federal.html, hearings.html]
   not_in_sitemap: [es/acerca.html]

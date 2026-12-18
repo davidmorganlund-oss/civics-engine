@@ -30,6 +30,11 @@ a { color: var(--petrol); } a:hover { opacity: 0.8; }
 .top nav .short { display: none; }
 .top nav a { padding: 10px 12px; font-family: var(--condensed); font-size: 18px; letter-spacing: 0.03em; text-transform: uppercase; font-weight: 500; text-decoration: none; color: var(--muted); border-bottom: 3px solid transparent; }
 .top nav a[aria-current="page"] { font-weight: 600; color: var(--petrol); border-bottom-color: var(--accent); }
+/* Bills & Votes: the State Legislature / Congress switch above both pages */
+.switch { background: var(--card); border-bottom: 1px solid var(--line); }
+.switch .wrap { display: flex; gap: 6px; padding-top: 10px; padding-bottom: 10px; }
+.switch a { padding: 6px 14px; border: 1px solid var(--chip-line); border-radius: 999px; text-decoration: none; color: var(--ink); font-weight: 500; }
+.switch a[aria-current="page"] { background: var(--btn-bg); border-color: var(--btn-bg); color: var(--btn-ink); }
 
 .hero { background: var(--hero-bg); color: var(--hero-ink); border-bottom: 4px solid var(--hero-rule); }
 .hero:not(.plain) h1 { color: var(--hero-heading); }

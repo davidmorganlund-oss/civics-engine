@@ -54,9 +54,13 @@ NAV = {
     "engage": ("engage.html", "Engage", None, "Participe", None),
     "legislature": ("legislature.html", "Legislature", None, "Legislatura (en inglés)", "Legislatura"),
     "federal": ("federal.html", "Congress", None, "Congreso (en inglés)", "Congreso"),
+    # One menu entry for both lawmaking pages: the state Legislature and Congress,
+    # with a switch between them at the top of each (bills_switch).
+    "bills": ("legislature.html", "Bills & Votes", "Bills", "Leyes y votaciones", "Leyes"),
     "reps": ("reps.html", "My representatives", "My reps", "Mis representantes", "Mis reps"),
 }
 SPANISH_LABEL = {"legislature.html": "Legislatura", "federal.html": "Congreso"}
+BILLS_PAGES = ("legislature", "federal")
 # Footer links: key, page, English, Spanish when there's a Spanish page, and
 # when there isn't (linked from /es/ too, marked "en inglés").
 FOOTER = [
@@ -142,9 +146,10 @@ class Site:
             href, en, en_s, sp, sp_s = NAV[key]
             has_es = href in self.spanish
             label, short = (sp, sp_s) if es else (en, en_s)
-            if es and has_es:
+            if es and has_es and key != "bills":
                 label, short = SPANISH_LABEL.get(href, sp), (None if href in SPANISH_LABEL else sp_s)
-            cur = ' aria-current="page"' if key == current else ""
+            on = key == current or (key == "bills" and current in BILLS_PAGES)
+            cur = ' aria-current="page"' if on else ""
             target = href
             if href == "index.html":  # the calendar by its folder address, the one search engines index
                 target = "" if up else "./"
@@ -384,7 +389,7 @@ class Site:
         place = self.place
         for lang in ("en", "es"):
             es = lang == "es"
-            body = (ENGINE / "pages" / "templates" / f"federal{'_es' if es else ''}.html").read_text().format(state=place)
+            body = self.bills_switch("federal", es) + (ENGINE / "pages" / "templates" / f"federal{'_es' if es else ''}.html").read_text().format(state=place)
             up = "../" if es else ""
             self.page("es/federal.html" if es else "federal.html", body="\n" + body, current="federal",
                       title=(f"El Congreso y las reglas federales: dé su opinión | {self.name}" if es
@@ -424,7 +429,7 @@ class Site:
             note = f'\n  <p class="small" id="session-note">{t["note"]}</p>' if t.get("note") else ""
             english = ('\n    <p class="small muted">Los nombres de los comités, los títulos de los proyectos de ley y las agendas vienen de la Legislatura y están en inglés.</p>'
                        if es else "")
-            body = f'''
+            body = self.bills_switch("legislature", es) + f'''
 <section class="hero"><div class="wrap">
   <p class="eyebrow light">{t["eyebrow"]}</p>
   <h1>{t["h1"]}</h1>
@@ -482,6 +487,17 @@ class Site:
                       alt="../legislature.html" if es else "es/legislature.html",
                       skip=("#hearings", "Ir a las reuniones" if es else "Skip to the meetings"), foot=foot,
                       tail=f'\n<script src="{up}state.js"></script>\n<script src="{up}legislature.js"></script>')
+
+    def bills_switch(self, which, es):
+        """The State Legislature / Congress switch at the top of both pages
+        under Bills & Votes. Only when the menu has the combined entry."""
+        if "bills" not in self.nav:
+            return ""
+        items = (("legislature", "legislature.html", "Legislatura estatal" if es else "State Legislature"),
+                 ("federal", "federal.html", "Congreso" if es else "Congress"))
+        links = "".join(f'<a href="{href}"{' aria-current="page"' if key == which else ""}>{label}</a>'
+                        for key, href, label in items)
+        return f'\n<nav class="switch" aria-label="{"Leyes y votaciones" if es else "Bills & Votes"}"><div class="wrap">{links}</div></nav>\n'
 
     # ---------- after every page is written ----------
     def assets(self):
@@ -608,7 +624,9 @@ class Site:
         """GitHub Pages serves 404.html for any address that doesn't exist, at
         any depth, so every link in it starts from the site root. Written last
         so it stays out of the sitemap and carries no canonical address."""
-        legislature = ('\n    <li><a href="/legislature.html">The Legislature, day by day</a>: committee hearings and how to testify.</li>'
+        legislature = ('\n    <li><a href="/legislature.html">Bills &amp; Votes</a>: what the Legislature and Congress are deciding, and how to weigh in.</li>'
+                       if "bills" in self.nav else
+                       '\n    <li><a href="/legislature.html">The Legislature, day by day</a>: committee hearings and how to testify.</li>'
                        if "legislature" in self.nav else "")
         body = f'''
 <main class="wrap narrow guide" id="notfound">
