@@ -439,7 +439,7 @@ class Site:
                        if es else "")
             body = self.bills_switch("legislature", es) + f'''
 <section class="hero"><div class="wrap">
-  <p class="eyebrow light">{t["eyebrow"]}</p>
+  {"" if "bills" in self.nav else f'<p class="eyebrow light">{t["eyebrow"]}</p>'}
   <h1>{t["h1"]}</h1>
   <p class="lede">{t["lede"]}</p>{note}
 </div></section>

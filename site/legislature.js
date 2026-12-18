@@ -49,7 +49,7 @@
     otherBills: function (n) { return 'y ' + n + (n === 1 ? ' proyecto de ley más' : ' proyectos de ley más') + ' en esta agenda'; },
     tba: 'Hora por confirmar', cancelled: 'Cancelada', publicHearing: 'Audiencia pública', committee: 'Reunión de comité', workSession: 'Sesión de trabajo',
     onAgenda: 'En la agenda', more: function (n) { return 'y ' + n + ' más'; },
-    agenda: 'Agenda completa (en inglés)', testify: 'Testificar o registrarse (en inglés)', tvw: (LEG.watch_es || 'Ver en vivo') + ' (en inglés)', addCal: 'Agregar a mi calendario',
+    agenda: 'Agenda completa (en inglés)', testify: 'Testificar o registrarse (en inglés)', tvw: (LEG.watch_es || 'Ver en vivo') + ' (en inglés)', addCal: 'Agregar a mi calendario', contact: 'Contacte a sus legisladores',
     allUpcoming: 'Todas las próximas', meetings: function (n) { return n + (n === 1 ? ' reunión' : ' reuniones'); },
     hearings: function (n) { return n + (n === 1 ? ' audiencia pública' : ' audiencias públicas'); },
     noBills: 'Ninguna agenda de comité incluye proyectos de ley en este momento. Las audiencias de proyectos de ley aparecerán aquí cuando la Legislatura las programe, sobre todo durante la sesión que empieza cada enero.',
@@ -65,7 +65,7 @@
     otherBills: function (n) { return 'and ' + n + ' other ' + (n === 1 ? 'bill' : 'bills') + ' on this agenda'; },
     tba: 'Time TBA', cancelled: 'Cancelled', publicHearing: 'Public hearing', committee: 'Committee meeting', workSession: 'Work session',
     onAgenda: 'On the agenda', more: function (n) { return 'and ' + n + ' more'; },
-    agenda: 'Full agenda', testify: LEG.testify_label || 'Testify or sign in', tvw: LEG.watch || 'Watch live', addCal: 'Add to my calendar',
+    agenda: 'Full agenda', testify: LEG.testify_label || 'Testify or sign in', tvw: LEG.watch || 'Watch live', addCal: 'Add to my calendar', contact: 'Contact your legislators',
     allUpcoming: 'All upcoming', meetings: function (n) { return n + (n === 1 ? ' meeting' : ' meetings'); },
     hearings: function (n) { return n + (n === 1 ? ' public hearing' : ' public hearings'); },
     noBills: 'No committee agenda lists bills right now. Bill hearings show up here once the Legislature schedules them, mostly during the session that starts each January.',
@@ -236,6 +236,8 @@
     // Oregon streams each meeting on its own OLIS page (watch_url: agenda).
     var watch = LEG.watch_url === 'agenda' ? safeUrl(e.url) : LEG.watch_url;
     if (!e.cancelled && watch) link(watch, S.tvw, null, true);
+    // Every bill and hearing leads to the people who vote on it (My Reps).
+    if (!e.cancelled && (e.bills || []).length) link('reps.html', S.contact);
     if (!e.cancelled) link(icsLink(e), S.addCal, String(CIVICS.site).toLowerCase() + '-hearing.ics');
     art.appendChild(actions);
     return art;

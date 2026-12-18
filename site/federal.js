@@ -47,6 +47,7 @@
     ruleNote: 'La Cámara primero vota una “regla” que fija cuánto tiempo se debate y qué enmiendas se permiten.',
     details: 'Detalles en Congress.gov (en inglés)', text: 'Texto (en inglés)',
     houseSchedule: 'Calendario oficial de la Cámara (en inglés)',
+    contact: '¿Tiene una opinión sobre alguno de estos? Contacte a sus miembros del Congreso',
     noHouse: 'La Cámara no ha publicado votaciones para esta semana ni para la próxima. Suele publicar el calendario el viernes anterior. Cuando la Cámara no está en sesión, no hay votaciones.',
     items: function (n) { return n + (n === 1 ? ' asunto' : ' asuntos'); },
     rules: function (n) { return n + (n === 1 ? ' propuesta abierta' : ' propuestas abiertas'); },
@@ -70,6 +71,7 @@
     ruleNote: 'The House first votes on a “rule” that sets how long the bill is debated and which amendments are allowed.',
     details: 'Details on Congress.gov', text: 'Text',
     houseSchedule: 'The House’s official schedule',
+    contact: 'Have a view on one of these? Contact your members of Congress',
     noHouse: 'The House hasn’t posted floor votes for this week or next. It usually posts the schedule the Friday before. When the House is out of session there are no votes.',
     items: function (n) { return n + (n === 1 ? ' item' : ' items'); },
     rules: function (n) { return n + (n === 1 ? ' open proposal' : ' open proposals'); },
@@ -218,6 +220,12 @@
       byKey[key].items.push(i);
     });
     groups.forEach(function (g) { box.appendChild(houseGroup(g.title, g.note, g.items)); });
+    // From a bill to the people who vote on it (My Reps).
+    var ask = el('p', 'contact-cta');
+    var a = el('a', null, S.contact);
+    a.href = 'reps.html';
+    ask.appendChild(a);
+    box.appendChild(ask);
     var page = safeUrl(w.page);
     if (page) {
       var p = el('p', 'muted');

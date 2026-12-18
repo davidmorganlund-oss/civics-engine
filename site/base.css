@@ -301,6 +301,7 @@ h3 { font-family: var(--sans); }
 .spotlight-btn { flex-shrink: 0; display: inline-flex; align-items: center; text-decoration: none; background: var(--petrol); color: var(--ground); }
 .spotlight-btn:hover { background: var(--brand-navy); color: #fff; }
 @media (prefers-color-scheme: dark) { .spotlight-btn:hover { background: var(--ink); color: var(--ground); } }
+.contact-cta { margin: 18px 0; font-weight: 600; }
 /* Help & opportunities: the box at the top of the homepage sidebar */
 .opportunities { border-top: 4px solid var(--accent); }
 .opportunities ul { margin: 0 0 10px; padding: 0; list-style: none; }
