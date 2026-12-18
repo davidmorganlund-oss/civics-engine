@@ -33,8 +33,8 @@ ENGINE = Path(__file__).resolve().parents[1]
 # Files every installed copy of the app keeps for offline use, where the site has them.
 SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/engage.html", "/legislature.html", "/legislature.js",
          "/reps.html", "/reps.js", "/districts.js", "/privacy.html", "/about.html", "/coverage.html", "/coverage.js",
-         "/federal.html", "/federal.js", "/disaster.html", "/disaster.js", "/hearings.html", "/hearings.js",
-         "/spotlight.js", "/data/calendar.json", "/es/hearings.html", "/local.js", "/es/", "/es/index.html", "/es/reps.html", "/es/engage.html", "/es/about.html",
+         "/federal.html", "/federal.js", "/disaster.html", "/disaster.js",
+         "/spotlight.js", "/data/calendar.json", "/es/legislature.html", "/local.js", "/es/", "/es/index.html", "/es/reps.html", "/es/engage.html", "/es/about.html",
          "/es/privacy.html", "/fonts/inter-latin-400-normal.woff2", "/fonts/inter-latin-600-normal.woff2",
          "/fonts/source-serif-4-latin-700-normal.woff2", "/fonts/barlow-condensed-latin-500-normal.woff2",
          "/icon-192.png", "/barnone-phoenix.png", "/manifest.webmanifest", "/app-install.js", "/icon-512.png",
@@ -53,11 +53,10 @@ NAV = {
     "calendar": ("index.html", "Community Calendar", "Calendar", "Calendario comunitario", "Calendario"),
     "engage": ("engage.html", "Engage", None, "Participe", None),
     "legislature": ("legislature.html", "Legislature", None, "Legislatura (en inglés)", "Legislatura"),
-    "hearings": ("hearings.html", "Legislature", None, "Legislatura (en inglés)", "Legislatura"),
     "federal": ("federal.html", "Congress", None, "Congreso (en inglés)", "Congreso"),
     "reps": ("reps.html", "My representatives", "My reps", "Mis representantes", "Mis reps"),
 }
-SPANISH_LABEL = {"legislature.html": "Legislatura", "hearings.html": "Legislatura", "federal.html": "Congreso"}
+SPANISH_LABEL = {"legislature.html": "Legislatura", "federal.html": "Congreso"}
 # Footer links: key, page, English, Spanish when there's a Spanish page, and
 # when there isn't (linked from /es/ too, marked "en inglés").
 FOOTER = [
@@ -399,6 +398,91 @@ class Site:
                             else f"The House floor schedule comes from the House’s own “Bills This Week” feed and proposed rules from the Federal Register; both are refreshed every night. <span id=\"updated\"></span> {self.name} lists what’s scheduled and links the official text. We don’t take positions on bills or rules. Schedules change, so check the official page before you act."),
                       tail=f'\n<script src="{up}state.js"></script>\n<script src="{up}federal.js"></script>')
 
+    def legislature(self):
+        """The Legislature, day by day, in English and Spanish: every committee
+        meeting with the bills on its agenda, topic filters and the links to
+        weigh in (legislature.js, from the events with category "legislature").
+        What differs by state is state.yml pages.legislature."""
+        leg = self.cfg["legislature"]
+        self.feature_script("legislature.js")
+        for lang in ("en", "es"):
+            es = lang == "es"
+            t = leg["es" if es else "en"]
+            up = "../" if es else ""
+            en_mark = ' hreflang="en"' if es else ""
+            ext = lambda href, text: f'<a class="link" href="{href}" rel="noopener"{en_mark}>{text}</a>'
+            terms = "\n".join(f"      <p><strong>{k}.</strong> {v}</p>" for k, v in t["terms"])
+            if t.get("testify_steps"):
+                how = '      <ol class="tight">\n' + "\n".join(f"        <li>{s}</li>" for s in t["testify_steps"]) + "\n      </ol>"
+            else:
+                how = f"      <p>{t['testify_text']}</p>"
+            guide = "guides/weigh-in-on-a-state-bill.html"
+            if es and not (self.out / "es" / guide).exists():
+                guide_link = f'<a class="link" href="../{guide}" hreflang="en">Cómo opinar sobre un proyecto de ley (en inglés)</a>'
+            else:
+                guide_link = f'<a class="link" href="{guide}">{"Cómo opinar sobre un proyecto de ley" if es else "How to weigh in on a bill"}</a>'
+            note = f'\n  <p class="small" id="session-note">{t["note"]}</p>' if t.get("note") else ""
+            english = ('\n    <p class="small muted">Los nombres de los comités, los títulos de los proyectos de ley y las agendas vienen de la Legislatura y están en inglés.</p>'
+                       if es else "")
+            body = f'''
+<section class="hero"><div class="wrap">
+  <p class="eyebrow light">{t["eyebrow"]}</p>
+  <h1>{t["h1"]}</h1>
+  <p class="lede">{t["lede"]}</p>{note}
+</div></section>
+
+<div class="wrap layout">
+  <main class="main" id="hearings">
+    <div class="heading">
+      <h2 id="day-heading">{"Reuniones de comités" if es else "Committee meetings"}</h2>
+      <span id="day-count"></span>
+    </div>
+    <div class="chips days scroll" role="group" aria-label="{"Elija un día" if es else "Pick a day"}" id="days"></div>
+    <div class="find">
+      <label for="bill">{"Busque un proyecto de ley o una palabra" if es else "Find a bill or a word"}</label>
+      <input id="bill" type="search" placeholder="{"Un número o una palabra en inglés" if es else "A bill number or a word"}: {leg["example"]}, sentencing, rent" autocomplete="off">
+    </div>
+    <div class="topics-wrap" id="topics-wrap" hidden>
+      <p class="topics-label" id="topics-label">{"Siga un tema" if es else "Follow a topic"}</p>
+      <div class="chips scroll" role="group" aria-labelledby="topics-label" id="topics"></div>
+    </div>{english}
+    <div class="list" id="list" aria-live="polite"><p class="empty js-only">{"Cargando las reuniones de comités…" if es else "Loading committee meetings…"}</p></div>
+    <noscript><p class="empty">{"Esta lista necesita JavaScript, que está desactivado en su navegador. La Legislatura publica cada reunión de comité en" if es else "This list needs JavaScript, which is turned off in your browser. The Legislature posts every committee meeting at"} <a href="{leg["schedule_url"]}"{en_mark}>{leg["schedule_label"]}</a>{" (en inglés)" if es else ""}.</p></noscript>
+  </main>
+
+  <aside class="side">
+    <div class="card">
+      <h2>{"Qué significan las palabras de la agenda" if es else "What the agenda words mean"}</h2>
+{terms}
+    </div>
+    <div class="card">
+      <h2>{t["testify_title"]}</h2>
+{how}
+      {ext(leg["testify_url"], t["testify_link"])}
+      {guide_link}
+      <a class="link" href="reps.html">{"Encuentre a sus legisladores" if es else "Find your legislators"}</a>
+    </div>
+    <div class="card">
+      <h2>{"Véalo en vivo" if es else "Watch it live"}</h2>
+      <p>{t["watch_text"]}</p>
+      {ext(leg["watch_home"], t["watch_link"])}
+    </div>
+    <div class="card">
+      <h2>{"Téngalo en su teléfono" if es else "Get it on your phone"}</h2>
+      <p>{"Suscríbase una vez y cada reunión de comité aparecerá en la aplicación de calendario que ya usa." if es else "Subscribe once and every committee meeting shows up in the calendar app you already use."}</p>
+      <a class="link" href="{up}data/ics/statewide.ics">{"Suscribirse a las reuniones de comités de la Legislatura" if es else "Subscribe to Legislature committee meetings"}</a>
+    </div>
+  </aside>
+</div>
+'''
+            foot = (f"Las reuniones de los comités vienen del propio calendario de la Legislatura y se actualizan cada noche. <span id=\"updated\"></span> Los temas se asignan por palabras clave del nombre del comité y de la descripción de cada proyecto de ley, así que son una guía, no una categoría oficial. Las agendas cambian, así que revise la página de la Legislatura antes de ir." if es
+                    else "Committee meetings come from the Legislature’s own calendar and are refreshed every night. <span id=\"updated\"></span> Topics are matched by keyword from the committee’s name and each bill’s description, so they’re a guide, not an official category. Agendas change, so check the Legislature’s page before you go.")
+            self.page("es/legislature.html" if es else "legislature.html", body=body, current="legislature",
+                      title=f"{t['title']} | {self.name}", desc=t["desc"], share=t["title"],
+                      alt="../legislature.html" if es else "es/legislature.html",
+                      skip=("#hearings", "Ir a las reuniones" if es else "Skip to the meetings"), foot=foot,
+                      tail=f'\n<script src="{up}state.js"></script>\n<script src="{up}legislature.js"></script>')
+
     # ---------- after every page is written ----------
     def assets(self):
         """The shared stylesheet with this state's colors, and the small shared
@@ -419,6 +503,14 @@ class Site:
         fill["{{SHELL}}"] = "[\n" + "\n".join(lines + [line.rstrip()]) + "]"
         # What the shared page scripts need to know about the state.
         state = {"site": self.name, "state": self.place, "abbr": self.abbr, "timezone": self.state["timezone"]}
+        leg = self.cfg.get("legislature")
+        if leg:
+            keys = ("capitol", "session_start", "bill_url", "vote_word", "testify_url", "watch_url", "schedule_label")
+            state["legislature"] = {k: leg[k] for k in keys if leg.get(k)}
+            for lang, sfx in (("en", ""), ("es", "_es")):
+                for k in ("watch", "between", "testify_label"):
+                    if leg[lang].get(k):
+                        state["legislature"][k + sfx] = leg[lang][k]
         (self.out / "state.js").write_text("/* Written by the page builder from state.yml. */\nwindow.CIVICS = "
                                            + json.dumps(state, ensure_ascii=False) + ";\n")
         for name in ("analytics.js", "app-install.js", "sw.js"):
