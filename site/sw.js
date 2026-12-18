@@ -50,7 +50,8 @@ function keep(req, res) {
 }
 
 function saved(req, nav) {
-  var opts = { ignoreSearch: nav };
+  // Pages, and the stylesheet (linked as styles.css?v=...), match their saved copy whatever the query.
+  var opts = { ignoreSearch: nav || /\.css$/.test(new URL(req.url).pathname) };
   return caches.open(RECENT_CACHE).then(function (c) { return c.match(req, opts); }).then(function (hit) {
     return hit || caches.open(SHELL_CACHE).then(function (c) { return c.match(req, opts); });
   });

@@ -20,6 +20,7 @@ Settings come from the site's state.yml (name, domain, state) and its
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -87,6 +88,10 @@ class Site:
         self.footer_links = self.cfg.get("footer") or ["about", "privacy"]
         self.spanish = set(self.cfg.get("spanish") or SPANISH)
         self.written: list[str] = []
+        # Pages ask for the stylesheet by version, so a browser's saved copy
+        # gives way as soon as the styles change.
+        css = (ENGINE / "site" / "base.css").read_bytes() + (root / "tools" / "brand" / "palette.css").read_bytes()
+        self.css_version = hashlib.sha1(css).hexdigest()[:8]
 
     # ---------- the parts of every page ----------
     def head(self, title, up, desc, share=None, lang="en", scripts=""):
@@ -127,7 +132,7 @@ class Site:
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 {FONTS.format(up=up)}
-<link rel="stylesheet" href="{up}styles.css">
+<link rel="stylesheet" href="{up}styles.css?v={self.css_version}">
 <script src="{up}app-install.js" defer></script>
 </head>
 <body>'''
