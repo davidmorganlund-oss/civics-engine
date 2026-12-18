@@ -54,7 +54,10 @@ TIMEOUT = 45
 # run past its time limit. No single website gets more than PER_HOST
 # requests at once, so shared platforms (dozens of school districts on one
 # provider) are not hammered.
-WORKERS = 8
+# Sources read at once (state.yml workers). CivicsWA reads 8 at a time. CivicsID
+# and CivicsOR read one at a time: many of their cities are CivicPlus sites on
+# shared servers, which stopped answering when eight were read at once (Dec 2026).
+WORKERS = int(STATE.get("workers", 8))
 PER_HOST = 2
 
 
@@ -258,7 +261,11 @@ def robots_rules(host_url):
             return _robots_cache[key]
     rules = None
     try:
-        resp = requests.get(key + "/robots.txt", headers={"User-Agent": UA}, timeout=20)
+        try:
+            resp = requests.get(key + "/robots.txt", headers={"User-Agent": UA}, timeout=20)
+        except (requests.ConnectionError, requests.Timeout):
+            stopwatch.sleep(3)  # one more try after a hiccup, as get() does
+            resp = requests.get(key + "/robots.txt", headers={"User-Agent": UA}, timeout=20)
         if resp.status_code >= 500:
             rules = f"server error {resp.status_code}"  # RFC 9309: stay out for now
         elif resp.ok and "html" not in resp.headers.get("Content-Type", "").lower():

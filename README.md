@@ -36,6 +36,7 @@ Everything else lives here, so a fix made once reaches all three sites.
     id_hash                            "sha1" or "sha256"; never change it for a live site
     civicplus                          "page" (the calendar page) or "ical" (the iCalendar feed)
     quiet_days                         days a source can list nothing before it is flagged
+    workers                            sources read at once (8 by default)
     slim_calendar                      also write calendar.json, a smaller copy of events.json
     legacy_ics                         older calendar addresses to keep writing
 
