@@ -31,10 +31,16 @@ a { color: var(--petrol); } a:hover { opacity: 0.8; }
 .top nav a { padding: 10px 12px; font-family: var(--condensed); font-size: 18px; letter-spacing: 0.03em; text-transform: uppercase; font-weight: 500; text-decoration: none; color: var(--muted); border-bottom: 3px solid transparent; }
 .top nav a[aria-current="page"] { font-weight: 600; color: var(--petrol); border-bottom-color: var(--accent); }
 /* Bills & Votes: the State Legislature / Congress switch above both pages */
-.switch { background: var(--card); border-bottom: 1px solid var(--line); }
-.switch .wrap { display: flex; gap: 6px; padding-top: 10px; padding-bottom: 10px; }
-.switch a { padding: 6px 14px; border: 1px solid var(--chip-line); border-radius: 999px; text-decoration: none; color: var(--ink); font-weight: 500; }
-.switch a[aria-current="page"] { background: var(--btn-bg); border-color: var(--btn-bg); color: var(--btn-ink); }
+.switch { background: var(--ground); padding-top: 14px; }
+.switch .wrap { display: flex; align-items: flex-end; gap: 6px; }
+.switch-label { align-self: center; margin-right: 10px; font-family: var(--condensed); font-size: 15px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.switch a { display: flex; flex-direction: column; padding: 10px 18px 12px; border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; text-decoration: none; color: var(--muted); background: var(--card); }
+.switch a strong { font-size: 17px; color: var(--ink); }
+.switch a span { font-size: 13px; }
+.switch a:hover strong { text-decoration: underline; }
+.switch a[aria-current="page"] { background: var(--hero-bg); border-color: var(--hero-bg); color: var(--hero-ink); padding-bottom: 14px; margin-bottom: -1px; }
+.switch a[aria-current="page"] strong { color: var(--hero-heading, var(--hero-ink)); }
+@media (max-width: 640px) { .switch-label { display: none; } .switch .wrap { gap: 4px; } .switch a { flex: 1; padding: 8px 10px 10px; } .switch a strong { font-size: 15px; } .switch a span { font-size: 12px; } }
 
 .hero { background: var(--hero-bg); color: var(--hero-ink); border-bottom: 4px solid var(--hero-rule); }
 .hero:not(.plain) h1 { color: var(--hero-heading); }

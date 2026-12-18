@@ -530,15 +530,22 @@ class Site:
     <script src="{up}spotlight.js"></script>'''
 
     def bills_switch(self, which, es):
-        """The State Legislature / Congress switch at the top of both pages
-        under Bills & Votes. Only when the menu has the combined entry."""
+        """Tabs at the top of both pages under Bills & Votes: the state
+        Legislature and Congress, each saying what it covers. The open tab
+        joins the page's banner below it. Only with the combined menu entry."""
         if "bills" not in self.nav:
             return ""
-        items = (("legislature", "legislature.html", "Legislatura estatal" if es else "State Legislature"),
-                 ("federal", "federal.html", "Congreso" if es else "Congress"))
-        links = "".join(f'<a href="{href}"{' aria-current="page"' if key == which else ""}>{label}</a>'
-                        for key, href, label in items)
-        return f'\n<nav class="switch" aria-label="{"Leyes y votaciones" if es else "Bills & Votes"}"><div class="wrap">{links}</div></nav>\n'
+        city = ((self.cfg.get("legislature") or {}).get("capitol") or "").split(",")[-1].strip()
+        items = (("legislature", "legislature.html",
+                  f"Legislatura de {self.place}" if es else f"{self.place} Legislature",
+                  f"Leyes estatales · {city}" if es else f"State laws · {city}"),
+                 ("federal", "federal.html", "Congreso de EE. UU." if es else "U.S. Congress",
+                  "Leyes federales · Washington, D.C." if es else "Federal laws · Washington, D.C."))
+        tabs = "".join(
+            f'<a href="{href}"{' aria-current="page"' if key == which else ""}><strong>{name}</strong><span>{sub}</span></a>'
+            for key, href, name, sub in items)
+        label = "Leyes y votaciones" if es else "Bills &amp; Votes"
+        return f'\n<nav class="switch" aria-label="{label}"><div class="wrap"><span class="switch-label">{label}</span>{tabs}</div></nav>'
 
     # ---------- after every page is written ----------
     def assets(self):
