@@ -46,7 +46,7 @@ pages:
   nav: [calendar, hearings, federal, engage, reps]
   footer: [about, coverage, disaster, privacy]
   spanish: [index.html, engage.html, reps.html, about.html, privacy.html, coverage.html, disaster.html, federal.html, hearings.html]
-  not_in_sitemap: [es/acerca.html, playbook.html]
+  not_in_sitemap: [es/acerca.html]
   reviewed_es: "Revisado por última vez en noviembre de 2026. Esta guía es información general, no asesoría legal. Las reglas cambian, así que consulte las fuentes enlazadas antes de confiar en una fecha límite."
   # The state's own entries in the disaster page's "More help" card.
   disaster_help:
