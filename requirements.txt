@@ -1,8 +1,8 @@
-# Pinned so a surprise upstream release can't change or break the nightly build.
-# Bump these on purpose, then let the tests run.
+# Exact versions, so a new release can't change the nightly build without a
+# review. Dependabot (.github/dependabot.yml) proposes updates monthly.
 requests==2.34.2
-icalendar==7.3.0
+icalendar==7.3.2
 recurring-ical-events==3.8.2
-pyyaml==6.0.3
+pyyaml==6.0.4
 pytest==9.2.0
-pypdf==7.1.0
+pypdf==7.2.0

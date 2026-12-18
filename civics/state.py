@@ -37,20 +37,34 @@ DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
 
 def holiday(rule: str, year: int) -> date:
     """One holiday rule from state.yml:
-      "12-25"        a fixed date (month-day)
-      "mon 1 3"      the third Monday of January
-      "last mon 5"   the last Monday of May
-      "thu 11 4"     the fourth Thursday of November
+      "12-25"          a fixed date (month-day)
+      "mon 1 3"        the third Monday of January
+      "last mon 5"     the last Monday of May
+      "thu 11 4"       the fourth Thursday of November
+      "thu 11 4 +1"    the day after it
     """
     parts = rule.split()
+    shift = 0
+    if parts[-1][0] in "+-" and len(parts) > 1:
+        shift = int(parts.pop())
     if len(parts) == 1:
         m, d = parts[0].split("-")
-        return date(year, int(m), int(d))
-    if parts[0] == "last":
-        return _last_weekday(year, int(parts[2]), DAYS[parts[1]])
-    return _nth_weekday(year, int(parts[1]), DAYS[parts[0]], int(parts[2]))
+        day = date(year, int(m), int(d))
+    elif parts[0] == "last":
+        day = _last_weekday(year, int(parts[2]), DAYS[parts[1]])
+    else:
+        day = _nth_weekday(year, int(parts[1]), DAYS[parts[0]], int(parts[2]))
+    return day + timedelta(days=shift)
 
 
 def state_holidays(year: int) -> set:
-    """The state's legal holidays that can move a regular meeting."""
-    return {holiday(r, year) for r in STATE.get("holidays", [])}
+    """The state's legal holidays that can move or cancel a regular meeting.
+    With observe_weekend (Washington, RCW 1.16.050), a fixed-date holiday on
+    a Saturday is observed the Friday before, and on a Sunday the Monday after."""
+    days = set()
+    for r in STATE.get("holidays", []):
+        d = holiday(r, year)
+        if STATE.get("observe_weekend") and "-" in r.split()[0]:
+            d += timedelta(days=-1 if d.weekday() == 5 else 1 if d.weekday() == 6 else 0)
+        days.add(d)
+    return days

@@ -1,0 +1,23 @@
+<floorschedule congress-num="119" week-date="2026-06-22" create-date="2026-06-16T17:55:16.977" update-date="2026-06-24T12:43:43.317">
+  <category type="Items that may be considered under suspension of the rules" sort-order="1">
+    <floor-items>
+      <floor-item id="1" remove-date="" sort-order="1">
+        <legis-num>H.R. 7396</legis-num>
+        <floor-text>Native American Entrepreneurial Opportunity Act, as amended </floor-text>
+        <files><file doc-url="http://docs.house.gov/billsthisweek/20260622/H7396_SUS_xml.pdf" doc-type="PDF" /></files>
+      </floor-item>
+      <floor-item id="2" remove-date="2026-06-20T10:00:00" sort-order="2">
+        <legis-num>H.R. 7401</legis-num>
+        <floor-text>Pulled from the schedule</floor-text>
+      </floor-item>
+    </floor-items>
+  </category>
+  <category type="Items that may be considered pursuant to a rule" sort-order="2">
+    <floor-items>
+      <floor-item id="3" remove-date="" sort-order="1">
+        <legis-num>H.J.Res. 12</legis-num>
+        <floor-text>Providing for congressional disapproval of a rule</floor-text>
+      </floor-item>
+    </floor-items>
+  </category>
+</floorschedule>

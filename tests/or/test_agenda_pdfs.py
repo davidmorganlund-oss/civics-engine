@@ -70,7 +70,7 @@ def test_civicclerk_keeps_the_agenda_file_to_read():
     a, b = build.normalize_civicclerk(src, rows, TZ)
     assert a["_agenda_pdf"] == ("https://tigardor.api.civicclerk.com/v1/Meetings/"
                                 "GetMeetingFileStream(fileId=7685,plainText=false)")
-    assert a["agenda_url"] == "https://tigardor.portal.civicclerk.com/event/3639/files"
+    assert a["agenda_url"] == "https://tigardor.portal.civicclerk.com/event/3639/files/agenda/7685"
     assert "_agenda_pdf" not in b and not b["agenda_url"]
 
 
@@ -88,7 +88,7 @@ def test_pdf_items_skip_procedure_and_lead_with_actions():
 def test_pdf_highlights_read_reuse_and_cap(monkeypatch):
     fetched = []
 
-    def fake_get(url, params=None, tries=3):
+    def fake_get(url, params=None, **kw):
         fetched.append(url)
         return Resp(tiny_pdf(AGENDA))
 
@@ -116,7 +116,7 @@ def test_pdf_highlights_read_reuse_and_cap(monkeypatch):
 
 
 def test_pdf_highlights_skip_what_is_not_a_pdf_or_is_off_limits(monkeypatch):
-    def fake_get(url, params=None, tries=3):
+    def fake_get(url, params=None, **kw):
         if "fileId=71" in url:
             raise build.RobotsBlocked("robots.txt asks automated readers not to read it")
         return Resp(b"<html>Sign in</html>")

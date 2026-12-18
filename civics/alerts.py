@@ -21,7 +21,9 @@ ROOT = SITE_ROOT
 STATUS = ROOT / "site" / "data" / "status.json"
 SOURCES = ROOT / "pipeline" / "sources.yml"
 DAYS = 3
-QUIET_DAYS = 7  # a source can list nothing for a week (holidays, agendas posted late)
+# A source can list nothing for a while (holidays, agendas posted late);
+# state.yml quiet_days says how long before it is flagged (7 by default).
+QUIET_DAYS = int(STATE.get("quiet_days", 7))
 AHEAD = 21  # warn this many days before a hand-entered date list runs out
 
 
@@ -45,7 +47,7 @@ def quiet_sources(status, today, cfg=None):
     cutoff = (today - timedelta(days=QUIET_DAYS - 1)).isoformat()
     return [s for s in status["sources"]
             if s.get("state") == "quiet" and s.get("quiet_since") and s["quiet_since"] <= cutoff
-            and s["id"] not in quiet_ok]
+            and not s.get("quiet_ok") and s.get("id") not in quiet_ok]
 
 
 def body(stuck, quiet=()):

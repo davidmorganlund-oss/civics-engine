@@ -950,7 +950,7 @@ def test_legislature_committee_agendas(monkeypatch):
         def __init__(self, text="", content=b""):
             self.text, self.content = text, content
 
-    def fake_get(url, params=None):
+    def fake_get(url, params=None, **kw):
         if url == src["agendas"]:
             return Resp(text=index)
         if url.endswith(".pdf"):
