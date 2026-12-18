@@ -210,6 +210,9 @@ class Site:
         language folder follow from it. body is everything between the banner
         and the footer; tail, the script tags after the footer."""
         lang = "es" if path.startswith("es/") else "en"
+        if "<!-- opportunities -->" in body:
+            self.feature_script("spotlight.js")
+            body = body.replace("<!-- opportunities -->", self.opportunities(lang == "es", "../" * path.count("/")))
         depth = path.count("/")
         to_root = "../" * depth
         to_lang = "../" * (depth - 1 if lang == "es" else depth)
@@ -487,6 +490,44 @@ class Site:
                       alt="../legislature.html" if es else "es/legislature.html",
                       skip=("#hearings", "Ir a las reuniones" if es else "Skip to the meetings"), foot=foot,
                       tail=f'\n<script src="{up}state.js"></script>\n<script src="{up}legislature.js"></script>')
+
+    def opportunities(self, es, up):
+        """The "Help & opportunities" box at the top of the homepage sidebar:
+        what we pass along from other organizations (state.yml
+        pages.opportunities: grants, disaster aid, events), then a standing
+        link to the disaster help page. An item with until (an ISO time)
+        removes itself once that passes (spotlight.js); one with counties
+        steps aside when someone picks a county it doesn't cover (app.js)."""
+        sfx = "_es" if es else ""
+        items = []
+        for o in self.cfg.get("opportunities") or []:
+            g = lambda k: o.get(k + sfx) or o.get(k, "")
+            attrs = f' data-until="{o["until"]}"' if o.get("until") else ""
+            if o.get("counties"):
+                attrs += f' data-counties="{",".join(o["counties"])}"'
+            outside = o["link"].startswith("http")
+            link_attrs = (' rel="noopener"' + (' hreflang="en"' if es else "")) if outside else ""
+            href = o["link"]  # a page of ours is linked as is: es/ has its own copy
+            items.append(f'''      <li{attrs}>
+        <p class="opp-kind">{g("kind")}</p>
+        <a class="opp-title" href="{href}"{link_attrs}>{g("title")}</a>
+        <p class="opp-text">{g("text")}</p>
+      </li>''')
+        items.append(f'''      <li>
+        <p class="opp-kind">{"Ayuda por desastres" if es else "Disaster help"}</p>
+        <a class="opp-title" href="disaster.html">{f"Desastres declarados en {self.place}: fechas límite y dónde pedir ayuda" if es else f"Declared disasters in {self.place}: deadlines and where to get help"}</a>
+      </li>''')
+        note = ""
+        if len(items) > 1:
+            note = (f'      <p class="small muted">Lo que compartimos lo ofrecen otras organizaciones, no {self.name}.</p>\n' if es
+                    else f'      <p class="small muted">Offered by other organizations, not {self.name}. We pass them along.</p>\n')
+        return f'''<div class="card opportunities">
+      <h2>{"Ayuda y oportunidades" if es else "Help &amp; opportunities"}</h2>
+      <ul class="plain">
+{chr(10).join(items)}
+      </ul>
+{note}    </div>
+    <script src="{up}spotlight.js"></script>'''
 
     def bills_switch(self, which, es):
         """The State Legislature / Congress switch at the top of both pages

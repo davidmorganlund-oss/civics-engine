@@ -295,6 +295,14 @@ h3 { font-family: var(--sans); }
 .spotlight-btn { flex-shrink: 0; display: inline-flex; align-items: center; text-decoration: none; background: var(--petrol); color: var(--ground); }
 .spotlight-btn:hover { background: var(--brand-navy); color: #fff; }
 @media (prefers-color-scheme: dark) { .spotlight-btn:hover { background: var(--ink); color: var(--ground); } }
+/* Help & opportunities: the box at the top of the homepage sidebar */
+.opportunities { border-top: 4px solid var(--accent); }
+.opportunities ul { margin: 0 0 10px; padding: 0; list-style: none; }
+.opportunities li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.opportunities li:first-child { padding-top: 0; }
+.opportunities .opp-kind { margin: 0 0 2px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent-ink); }
+.opportunities .opp-title { font-weight: 600; }
+.opportunities .opp-text { margin: 4px 0 0; font-size: 15px; }
 .site-links a, .notice a { display: inline-block; padding-block: 8px; }
 .note a { display: inline-block; padding-block: 3px; }
 @media (max-width: 640px) { .spotlight-inner { padding-block: 14px; gap: 10px; } .spotlight h2 { font-size: 1.1rem; } .spotlight-text p:not(.spotlight-eyebrow):not(.spotlight-note) { display: none; } .spotlight-btn { height: 44px; font-size: 16px; } }
