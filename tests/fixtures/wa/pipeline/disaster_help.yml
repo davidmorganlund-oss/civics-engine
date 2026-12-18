@@ -1,0 +1,39 @@
+# Hand-kept help for Washington disaster declarations, shown on disaster.html
+# next to what OpenFEMA publishes (pipeline/disasters.py). Keyed by FEMA's
+# disaster number. Only official sources: FEMA, the state, counties, cities
+# and tribes. A center with `until` drops off the page after that day.
+#
+# For each declaration:
+#   name / name_es   a plainer name than FEMA's ("Wildfires")
+#   centers          Disaster Recovery Centers: name, address, hours (+ _es), source
+#   local            links from local governments: title, url, note (+ _es)
+
+disasters:
+  4959:
+    # Declared Dec. 1, 2026; incident period July 23 to Aug. 25, 2026.
+    # Individual Assistance: Okanogan, Spokane, Stevens counties and the Spokane Tribe.
+    name: "Eastern Washington wildfires, including the Spokane Complex fires"
+    name_es: "Incendios forestales del este de Washington, incluido el Spokane Complex"
+    centers:
+      - name: Spokane Disaster Recovery Center
+        address: "NorthTown Mall, 4750 N. Division St., Unit 2042 (second floor, across from Thomas Hammer Coffee), Spokane"
+        hours: "Monday to Friday 11 a.m. to 6 p.m., Saturday 11 a.m. to 4 p.m., closed Sunday. Opened Dec. 9, 2026."
+        hours_es: "De lunes a viernes de 11 a.m. a 6 p.m., sábado de 11 a.m. a 4 p.m., cerrado el domingo. Abrió el 9 de diciembre de 2026."
+        source: https://www.fema.gov/press-release/20261208/disaster-recovery-center-will-open-spokane-county
+    local:
+      - title: City of Spokane wildfire information
+        url: https://my.spokanecity.org/wildfireinfo/
+        note: "Returning home, cleanup, rebuilding and city services after the fires. Questions: call 311, or 509-755-2489 outside city limits."
+        note_es: "Regreso a casa, limpieza, reconstrucción y servicios de la ciudad después de los incendios. Preguntas: llame al 311, o al 509-755-2489 fuera de la ciudad."
+      - title: How to apply to FEMA, a guide from the City of Spokane (PDF)
+        url: https://static.spokanecity.org/documents/wildfireinfo/fema-individual-assitance-overview.pdf
+        note: "What help may be available, what documents to have ready, and what happens after you apply."
+        note_es: "Qué ayuda puede haber, qué documentos tener listos y qué pasa después de solicitar."
+      - title: Free asbestos surveys for fire-damaged homes (City of Spokane)
+        url: https://spokanecity.wufoo.com/forms/asbestos-survey/
+        note: "For property owners whose home insurance doesn't cover the survey. Questions: rebuildspokane@spokanecity.org."
+        note_es: "Para propietarios cuyo seguro de vivienda no cubre la inspección. Preguntas: rebuildspokane@spokanecity.org."
+      - title: ALERT Spokane emergency alerts
+        url: https://www.scem.org/
+        note: "Spokane County Emergency Management's free alerts by call, text or email, in many languages."
+        note_es: "Alertas gratuitas de Spokane County Emergency Management por llamada, mensaje de texto o correo, en muchos idiomas."

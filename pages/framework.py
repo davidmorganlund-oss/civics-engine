@@ -38,7 +38,7 @@ SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/engage.html", "/legisla
          "/es/privacy.html", "/fonts/inter-latin-400-normal.woff2", "/fonts/inter-latin-600-normal.woff2",
          "/fonts/source-serif-4-latin-700-normal.woff2", "/fonts/barlow-condensed-latin-500-normal.woff2",
          "/icon-192.png", "/barnone-phoenix.png", "/manifest.webmanifest", "/app-install.js", "/icon-512.png",
-         "/apple-touch-icon.png"]
+         "/apple-touch-icon.png", "/state.js"]
 
 FONTS = ('<link rel="preload" href="{up}fonts/inter-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>\n'
          '<link rel="preload" href="{up}fonts/source-serif-4-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>')
@@ -297,6 +297,85 @@ class Site:
         return self.page("es/engage.html" if es else "engage.html", title=title, desc=desc, body=body, foot=foot,
                          current="engage", alt=alt, skip=("#guides", "Ir a las guías" if es else "Skip to guides"))
 
+    # ---------- shared feature pages ----------
+    def feature_script(self, name):
+        """Copy a shared page script from the engine into site/."""
+        (self.out / name).write_text((ENGINE / "site" / name).read_text())
+
+    def coverage(self):
+        """The coverage page, in English and Spanish: every calendar the nightly
+        run reads, county by county (coverage.js, from data/status.json)."""
+        self.feature_script("coverage.js")
+        for lang in ("en", "es"):
+            es = lang == "es"
+            if es:
+                hero = ("Qué cubre el calendario", f"Cada calendario público que lee {self.name}, condado por condado, y cuándo lo leímos con éxito por última vez.")
+                rows = ('<p id="cov-summary" class="muted js-only">Cargando…</p>', "Esta lista necesita JavaScript, que está desactivado en su navegador.",
+                        f'¿No ve su ciudad, su distrito escolar o su biblioteca? Es posible que todavía no publique en internet un calendario que podamos leer. <a href="about.html">Acerca de los listados</a>.</p>\n  <p class="muted">Los nombres de las agencias y de los calendarios aparecen tal como los publica cada una, casi siempre en inglés.')
+            else:
+                hero = ("What the calendar covers", f"Every public calendar {self.name} reads, county by county, and when we last read it successfully.")
+                rows = ('<p id="cov-summary" class="muted js-only">Loading…</p>', "This list needs JavaScript, which is turned off in your browser.",
+                        'Don’t see your city, school district or library? It may not publish a calendar online that we can read yet. <a href="about.html">About the listings</a>.')
+            body = f'''
+
+<section class="hero plain"><div class="wrap">
+  <h1>{hero[0]}</h1>
+  <p class="lede">{hero[1]}</p>
+</div></section>
+
+<main class="wrap guide-body" id="coverage" style="padding-block: 32px 64px; display: flex; flex-direction: column; gap: 16px; max-width: 760px">
+  {rows[0]}
+  <div id="cov-list"></div>
+  <noscript><p class="muted">{rows[1]}</p></noscript>
+  <p class="muted">{rows[2]}</p>
+</main>
+
+'''
+            up = "../" if es else ""
+            self.page("es/coverage.html" if es else "coverage.html", body=body,
+                      title=f"{'Cobertura' if es else 'Coverage'} | {self.name}",
+                      desc=(f"Cada calendario público que lee {self.name} cada noche, condado por condado, y cuándo se leyó por última vez." if es
+                            else f"Every public calendar {self.name} reads each night, county by county, and when each was last read."),
+                      alt="../coverage.html" if es else "es/coverage.html", skip=("#coverage", "Ir al contenido" if es else "Skip to content"),
+                      foot=("Los calendarios se leen cada noche. Si uno no responde, el sitio sigue mostrando lo que publicó antes." if es
+                            else "Calendars are read every night. When one can't be reached, the site keeps showing what it listed before."),
+                      tail=f'\n<script src="{up}state.js"></script>\n<script src="{up}coverage.js"></script>')
+
+    def disaster(self):
+        """Disaster help, in English and Spanish: federal disaster declarations
+        taking applications now (disaster.js, from data/disasters.json, which
+        the engine's civics/disasters.py writes). state.yml pages.disaster_help
+        lists the state's own help (its 211 line, its insurance regulator):
+        {first: [...], then: [...]} in English and the same under first_es,
+        then_es, each item an HTML list entry's contents."""
+        self.feature_script("disaster.js")
+        cfg = self.cfg.get("disaster_help") or {}
+        generic = {
+            "en": ['<strong>Disaster Distress Helpline</strong>: call or text 1-800-985-5990 to talk with a counselor any time, free. In a mental health crisis, call or text 988.',
+                   '<strong>Low-interest disaster loans</strong> for homeowners, renters, businesses and nonprofits come from the <a href="https://www.sba.gov/funding-programs/disaster-assistance" rel="noopener">U.S. Small Business Administration</a>.'],
+            "es": ['<strong>Línea de Ayuda para Afectados por Catástrofes</strong>: llame o envíe un mensaje de texto al 1-800-985-5990 (oprima 2 para español) para hablar con un consejero en cualquier momento, gratis. En una crisis de salud mental, llame o envíe un mensaje al 988.',
+                   '<strong>Préstamos por desastre a bajo interés</strong> para propietarios, inquilinos, negocios y organizaciones sin fines de lucro, de la <a href="https://www.sba.gov/funding-programs/disaster-assistance" rel="noopener" hreflang="en">Administración de Pequeños Negocios (SBA, en inglés)</a>.'],
+        }
+        place = self.place
+        for lang in ("en", "es"):
+            es = lang == "es"
+            sfx = "_es" if es else ""
+            items = cfg.get("first" + sfx, []) + generic[lang] + cfg.get("then" + sfx, [])
+            more = "\n".join(f"        <li>{i}</li>" for i in items)
+            body = (ENGINE / "pages" / "templates" / f"disaster{sfx}.html").read_text().format(state=place, more_help=more)
+            up = "../" if es else ""
+            self.page("es/disaster.html" if es else "disaster.html", body="\n" + body,
+                      title=(f"Ayuda por desastres: solicite asistencia de FEMA en {place} | {self.name}" if es
+                             else f"Disaster Help: Apply for FEMA Assistance in {place} | {self.name}"),
+                      desc=(f"Las declaraciones federales de desastre en {place} que aceptan solicitudes de propietarios e inquilinos, con fechas límite, centros de recuperación y otros lugares donde pedir ayuda." if es
+                            else f"Federal disaster declarations in {place} that are taking applications from homeowners and renters, with deadlines, recovery centers and where else to get help."),
+                      share=(f"Ayuda por desastres: solicite asistencia de FEMA en {place}" if es else f"Disaster Help: Apply for FEMA Assistance in {place}"),
+                      alt="../disaster.html" if es else "es/disaster.html",
+                      skip=("#apply", "Ir a la ayuda que puede solicitar" if es else "Skip to disaster aid you can apply for"),
+                      foot=("Las declaraciones y fechas límite vienen de los datos públicos de FEMA (OpenFEMA) y se actualizan cada noche. <span id=\"updated\"></span> Los centros de recuperación y los enlaces locales se agregan a mano a partir de anuncios de FEMA y de los gobiernos estatal y locales. FEMA puede extender una fecha límite o agregar condados, así que revise DisasterAssistance.gov antes de actuar." if es
+                            else "Declarations and deadlines come from FEMA’s public data (OpenFEMA) and are refreshed every night. <span id=\"updated\"></span> Recovery centers and local links are added by hand from FEMA, state and local government announcements. FEMA can extend a deadline or add counties, so check DisasterAssistance.gov before you act."),
+                      tail=f'\n<script src="{up}state.js"></script>\n<script src="{up}disaster.js"></script>')
+
     # ---------- after every page is written ----------
     def assets(self):
         """The shared stylesheet with this state's colors, and the small shared
@@ -315,6 +394,10 @@ class Site:
                 line = "  "
             line += item
         fill["{{SHELL}}"] = "[\n" + "\n".join(lines + [line.rstrip()]) + "]"
+        # What the shared page scripts need to know about the state.
+        state = {"site": self.name, "state": self.place, "abbr": self.abbr, "timezone": self.state["timezone"]}
+        (self.out / "state.js").write_text("/* Written by the page builder from state.yml. */\nwindow.CIVICS = "
+                                           + json.dumps(state, ensure_ascii=False) + ";\n")
         for name in ("analytics.js", "app-install.js", "sw.js"):
             text = (ENGINE / "site" / name).read_text()
             for k, v in fill.items():
