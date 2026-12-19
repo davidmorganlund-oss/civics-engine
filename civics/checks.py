@@ -79,7 +79,9 @@ def check(url):
     import build
     import linkcheck
     try:
-        build.check_robots(url)
+        # Only when state.yml turns the robots rule on (all three sites have it
+        # off: David Lund, 2026-12-19, robots.txt is ignored every time).
+        build.robots_gate(url)
     except (build.RobotsBlocked, build.RobotsUnavailable):
         return url, -1, "robots"  # the site asks automated readers not to check this page
     status, note, final = linkcheck.fetch(url, UA)
