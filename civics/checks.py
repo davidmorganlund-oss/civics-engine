@@ -76,20 +76,16 @@ def site_links():
 
 
 def check(url):
-    import requests
     import build
+    import linkcheck
     try:
         # Only when state.yml turns the robots rule on (all three sites have it
         # off: David Lund, 2026-12-19, robots.txt is ignored every time).
         build.robots_gate(url)
     except (build.RobotsBlocked, build.RobotsUnavailable):
         return url, -1, "robots"  # the site asks automated readers not to check this page
-    try:
-        r = requests.get(url, headers={"User-Agent": UA}, timeout=20, allow_redirects=True, stream=True)
-        r.close()
-        return url, r.status_code, generic_redirect(url, r.url)
-    except Exception as exc:
-        return url, 0, type(exc).__name__
+    status, note, final = linkcheck.fetch(url, UA)
+    return url, status, note or (generic_redirect(url, final) if status else "")
 
 
 def generic_redirect(url, final):
@@ -107,14 +103,17 @@ def generic_redirect(url, final):
 
 
 def links(urls):
-    """Only clear failures count as broken: 404/410, or a site that doesn't
-    exist. 401/403/429/5xx usually mean a bot block or a busy server, so they
-    are listed separately and don't open the issue on their own."""
+    """Only clear failures count as broken: 404/410, or a host name that no
+    longer exists. Bot-check pages (Cloudflare, Akamai...) and hosts that drop
+    connections from GitHub's servers work for people, so they don't count
+    (see linkcheck.py); nor do 401/403/429/5xx, which usually mean a bot block
+    or a busy server."""
+    import linkcheck
     with ThreadPoolExecutor(max_workers=12) as pool:
         results = list(pool.map(check, urls))
-    broken = [(u, c, e) for u, c, e in results if c in (404, 410) or e in ("ConnectionError",) and c == 0]
+    broken = [(u, c, e) for u, c, e in results if linkcheck.broken(c, e)]
     moved = [(u, e) for u, c, e in results if c and c < 400 and e.startswith("http")]
-    return ([f"- Broken ({c or e}): {u}" for u, c, e in broken]
+    return ([f"- Broken ({c or 'site no longer exists'}): {u}" for u, c, e in broken]
             + [f"- Redirects to a home page or another site (check it): {u} -> {e}" for u, e in moved])
 
 
