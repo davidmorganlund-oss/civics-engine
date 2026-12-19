@@ -163,6 +163,10 @@ def parse_floor(xml: bytes | str) -> dict:
                 u = f.get("doc-url", "")
                 if u.startswith(("http://", "https://")):
                     text_url = u.replace("http://", "https://", 1)
+                    # The Clerk's list sometimes points at its internal host,
+                    # which has no public DNS; the same files are on docs.house.gov.
+                    text_url = text_url.replace("https://docsadmin-clerk.house.gov/", "https://docs.house.gov/", 1)
+                    text_url = text_url.replace(" ", "%20")
                     break
             items.append({"bill": num, "title": title, "category": ctype, "kind": category_kind(ctype),
                           "url": bill_url(num, congress), "text_url": text_url})
