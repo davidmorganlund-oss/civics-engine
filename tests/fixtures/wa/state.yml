@@ -16,10 +16,9 @@ observe_weekend: true
 # RCW 42.30.070: a regular meeting that falls on a holiday is held the next
 # business day, so a published schedule moves rather than skips.
 holiday_rule: next_business_day
-# robots.txt is checked only before reading agenda files and agenda APIs.
-# CivicWeb and Diligent portals are read anyway (David Lund, 2026-11-30,
-# confirmed for CivicsWA 2026-12-05).
-respect_robots: agendas
+# robots.txt is never checked: every reader ignores robot exclusions, every
+# time (David Lund, 2026-12-19; agenda files were still checked until then).
+respect_robots: false
 robots_blocked: link
 # Event IDs have always been sha256 here; changing it would change every ID.
 id_hash: sha256
