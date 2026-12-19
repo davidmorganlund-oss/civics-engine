@@ -88,10 +88,14 @@ NOTE_CONDITIONAL = re.compile(r"\bif\b[^.]{0,60}cancel", re.I)
 
 
 # Calendar entries that mark a break, not a meeting ("Board of County
-# Commissioners Winter Recess", "No Council Meeting"). Nothing to attend, so
+# Commissioners Winter Recess", "No Council Meeting", "There will be no BoCC
+# Board Briefing Meeting", "The board will not meet"). Nothing to attend, so
 # they're handled like cancellations. "Executive session / recess" items on a
 # real agenda are titles of meetings that do happen, so they don't count.
-NO_MEETING = re.compile(r"\b(?:recess|no (?:\w+ )?meetings?|holiday break)\b", re.I)
+NO_MEETING = re.compile(
+    r"\b(?:recess|holiday break)\b"
+    r"|\bno\s+(?:[\w'&/.-]+\s+){0,5}?(?:meetings?|sessions?)\b"   # "There will be no BoCC Board Briefing Meeting"
+    r"|\b(?:will|shall|does|do)\s+not\s+meet\b", re.I)
 
 
 def is_cancelled(title: str, note: str = "") -> bool:
@@ -2166,6 +2170,62 @@ def fetch_drupal_meetings(src, start_day, end_day, tz):
 
 
 
+# --- Portland.gov event listings (the Council Clerk's calendar) ---
+# portland.gov/auditor/council-clerk/events lists each council, committee,
+# work session and executive session as its own dated page
+# (/events/2027/1/6/city-council-meeting), twenty to a page, with the clock
+# times in the listing. Holiday breaks show as a "Council Recess" item and
+# called-off meetings carry "(Cancelled)" in the title.
+
+PDX_EVENT = re.compile(r'<a[^>]+href="(?P<href>(?:https://www\.portland\.gov)?/[\w/-]*?/events/(?P<y>\d{4})/(?P<m>\d{1,2})/(?P<d>\d{1,2})/[\w-]+)"[^>]*>(?P<title>.*?)</a>', re.S)
+PDX_CLOCK = re.compile(r"\b(\d{1,2}:\d{2}\s*[ap]\.?m\.?)", re.I)
+
+
+def normalize_portland_events(src, page, tz):
+    import html as htmllib
+    base = "https://www.portland.gov"
+    found = list(PDX_EVENT.finditer(page))
+    events, seen = [], set()
+    for i, m in enumerate(found):
+        title = " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", m.group("title"))).split())
+        href = m.group("href")
+        if not title or href in seen:
+            continue  # an image link to the same page, or a repeat
+        seen.add(href)
+        if re.search(r"\brecess\b", title, re.I) and not re.search(r"executive session", title, re.I):
+            continue  # a holiday break, not a meeting
+        chunk = page[m.end(): found[i + 1].start() if i + 1 < len(found) else len(page)]
+        text = " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", chunk)).split())
+        day = date(int(m.group("y")), int(m.group("m")), int(m.group("d")))
+        clocks = [parse_clock(c) for c in PDX_CLOCK.findall(text)]
+        clocks = [c for c in clocks if c]
+        start = datetime.combine(day, clocks[0] if clocks else time(0, 0), tz)
+        end = datetime.combine(day, clocks[1], tz) if len(clocks) > 1 and clocks[1] > clocks[0] else None
+        # The listing names the room; the source gives its full address.
+        place = src.get("default_location", "") if "City Council Chambers" in text else ""
+        tentative = re.search(r"\(tentative\)", title, re.I)
+        title = re.sub(r"\s*\(tentative\)\s*", " ", title, flags=re.I).strip()
+        note = "Held only if there is enough business; check the agenda the Friday before." if tentative else ""
+        events.append(make_event(src, title=title, start=start, end=end, all_day=not clocks,
+                                 location=place, url=href if href.startswith("http") else base + href,
+                                 note=note, uid=href))
+    return events
+
+
+def fetch_portland_events(src, start_day, end_day, tz):
+    url = src.get("url", "https://www.portland.gov/auditor/council-clerk/events")
+    events, seen = [], set()
+    for n in range(int(src.get("pages", 4))):
+        page = get(url, {"page": n} if n else None).text
+        batch = [e for e in normalize_portland_events(src, page, tz) if e["id"] not in seen]
+        if not batch:
+            break
+        seen.update(e["id"] for e in batch)
+        events += batch
+        if max(e["start"][:10] for e in batch) > end_day.isoformat():
+            break  # the listing runs in date order, so the rest is past the window
+    return events
+
 # --- Agendas posted as Word-made PDFs on a list page (Gem County) ---
 
 PDF_DAY = re.compile(r"DATE:\s*(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday),\s*([A-Z][a-z]+ \d{1,2}, \d{4})")
@@ -3050,6 +3110,7 @@ CONNECTORS = {"legistar": fetch_legistar, "civicclerk": fetch_civicclerk, "ics":
               "evo": fetch_evo, "revize": fetch_revize, "agendacenter": fetch_agendacenter,
               "canyon_agenda": fetch_canyon_agenda, "jevents": fetch_jevents,
               "drupal_meetings": fetch_drupal_meetings, "pdf_agendas": fetch_pdf_agendas,
+              "portland_events": fetch_portland_events,
               "next_meeting": fetch_next_meeting, "ada_agendas": fetch_ada_agendas,
               "escribe": fetch_escribe, "simbli": fetch_simbli,
               "notice_page": fetch_notice_page, "oregon_legislature": fetch_oregon_legislature,
