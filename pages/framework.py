@@ -398,6 +398,11 @@ class Site:
         for lang in ("en", "es"):
             es = lang == "es"
             body = self.bills_switch("federal", es) + (ENGINE / "pages" / "templates" / f"federal{'_es' if es else ''}.html").read_text().format(state=place)
+            guide = "guides/federal-agencies.html"
+            if es and not (self.out / "es" / guide).exists():
+                # No Spanish guide yet (CivicsOR): link the English one.
+                body = body.replace(f'<a class="link" href="{guide}">Cómo tratar con las agencias federales</a>',
+                                    f'<a class="link" href="../{guide}" hreflang="en">Cómo tratar con las agencias federales (en inglés)</a>')
             up = "../" if es else ""
             self.page("es/federal.html" if es else "federal.html", body="\n" + body, current="federal",
                       title=(f"El Congreso y las reglas federales: dé su opinión | {self.name}" if es

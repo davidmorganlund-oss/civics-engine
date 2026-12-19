@@ -222,6 +222,8 @@ h3 { font-family: var(--sans); }
   .what > .actions { gap: 0 18px; }
   .what > .actions a + a::before, .what > .actions a.report::before { content: none; }
 }
+/* Narrow phones: county and city menus get a full row each, so "Pick your county" isn't cut off */
+@media (max-width: 440px) { .hero .search { grid-template-columns: 1fr; } }
 .card ol.tight { margin: 0 0 12px; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; }
 
 /* Calendar search */
