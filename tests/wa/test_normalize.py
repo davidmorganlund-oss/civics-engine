@@ -797,3 +797,10 @@ def test_cancel_sentence_in_location():
     cond = build.make_event(src, title="City Council", start=when,
                             location="City Hall (if the meeting is cancelled, a notice is posted)")
     assert not cond["cancelled"]
+
+
+def test_coverage_note_reaches_status():
+    src = (build.Path(__file__).resolve().parents[2] / "civics" / "build.py").read_text()
+    assert "coverage_note" in src and "coverage_note_es" in src
+    js = (build.Path(__file__).resolve().parents[2] / "site" / "coverage.js").read_text()
+    assert "s.coverage_note" in js

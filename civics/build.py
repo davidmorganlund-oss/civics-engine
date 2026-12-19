@@ -3608,6 +3608,11 @@ def main() -> int:
         status = {"id": src["id"], "name": src["name"], "homepage": src.get("homepage", ""),
                   "county": src["county"], "area": src.get("area", ""),
                   "checked": now.isoformat(timespec="seconds")}
+        # A person's note on why the list is short or empty ("The 2027 meeting
+        # dates aren't posted yet"), shown on the coverage page.
+        for key in ("coverage_note", "coverage_note_es"):
+            if src.get(key):
+                status[key] = " ".join(str(src[key]).split())
         tz = ZoneInfo(src["timezone"])
         SKIPPED.pop(src["id"], None)
         began = stopwatch.monotonic()

@@ -71,6 +71,8 @@
             ES
               ? (ok ? ' · leído el ' + day(s.last_success || s.checked) + (s.state === 'quiet' ? ', sin reuniones en este momento' : '') : ' · sin respuesta desde el ' + day(s.failing_since || s.checked) + '; mostramos lo que tenía antes')
               : (ok ? ' · read ' + day(s.last_success || s.checked) + (s.state === 'quiet' ? ', no meetings listed right now' : '') : ' · couldn’t reach since ' + day(s.failing_since || s.checked) + '; showing what it listed before')));
+          var why = ES ? (s.coverage_note_es || s.coverage_note) : s.coverage_note;
+          if (why) li.appendChild(el('span', 'cov-state', '. ' + why.replace(/\.$/, '') + '.'));
           ul.appendChild(li);
         });
         box.appendChild(ul);
