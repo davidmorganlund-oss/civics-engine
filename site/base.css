@@ -62,6 +62,10 @@ h1 { margin: 0; font-family: var(--display); font-weight: 700; font-size: clamp(
 h2 { margin: 0; font-family: var(--display); font-weight: 700; font-size: 1.75rem; letter-spacing: -0.01em; }
 .heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
 .heading span, .muted { font-size: 14px; color: var(--muted); }
+/* On phones the date line under the list heading takes its own row, and that row
+   is held open before the events load, so filling it in doesn't push the
+   search box down (it did on CivicsID: layout shift 0.29). */
+@media (max-width: 600px) { .heading #range { flex-basis: 100%; min-height: 1.5em; line-height: 1.5; } }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip { min-height: 44px; padding: 0 16px; border-radius: 999px; border: 2px solid var(--chip-line); background: var(--card); color: var(--ink); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
