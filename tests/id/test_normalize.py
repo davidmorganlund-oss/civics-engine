@@ -1150,3 +1150,15 @@ def test_agenda_center_number_is_not_a_meeting_category():
     assert build.apply_source_rules({**src, "category": "3"}, ev)[0]["category"] == "council"
     assert build.apply_source_rules({**src, "category": "school"}, ev)[0]["category"] == "school"
     assert build.source_category({"category": 2}) == "" and build.source_category({"category": "library"}) == "library"
+
+
+def test_boardbook_row_with_a_note_before_the_time():
+    # Fern Ridge School District writes its rows this way (BoardBook, Dec 2026).
+    src = {"id": "fern-ridge-sd", "name": "Fern Ridge School District", "area": "Elmira", "county": "Lane",
+           "organization": 1535, "timezone": "America/Los_Angeles"}
+    page = '''<table><tr class=" row-for-board"> <td> <div> December 21, 2026 The doors will open at 6:15pm - Fern Ridge School District Board of Directors </div> </td>
+      <td> <div><span id="location1-2-description">District Administration Office</span></div> </td>
+      <td class="nowrap"> <ul> <li> <a href="/Public/Agenda/1535?meeting=9">Agenda</a> </li> </ul> </td> </tr></table>'''
+    (e,) = build.normalize_boardbook(src, page, ZoneInfo("America/Los_Angeles"))
+    assert e["start"] == "2026-12-21T18:15:00-08:00"
+    assert e["title"].startswith("Fern Ridge School District Board of Directors")

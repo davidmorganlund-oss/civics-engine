@@ -1764,8 +1764,10 @@ def fetch_iqm2_calendar(src, start_day, end_day, tz):
 
 BOARDBOOK = "https://meetings.boardbook.org"
 BOARDBOOK_ROW = re.compile(
-    r"<tr class=\"[^\"]*row-for-[^\"]*\">\s*<td>\s*<div>\s*(?P<day>[A-Z][a-z]+ \d{1,2}, \d{4}) at "
-    r"(?P<clock>\d{1,2}:\d{2} [AP]M)\s*-\s*(?P<title>.*?)</div>(?P<rest>.*?)</tr>", re.S)
+    r"<tr class=\"[^\"]*row-for-[^\"]*\">\s*<td>\s*<div>\s*(?P<day>[A-Z][a-z]+ \d{1,2}, \d{4})"
+    # Usually "December 1, 2026 at 6:30 PM - ..."; some boards write a note
+    # first ("December 21, 2026 The doors will open at 6:15pm - ...").
+    r"(?: at|[^<\-]{0,80}?\bat) (?P<clock>\d{1,2}:\d{2}\s?[AaPp][Mm])\s*-\s*(?P<title>.*?)</div>(?P<rest>.*?)</tr>", re.S)
 BOARDBOOK_ITEM = re.compile(
     r'<tr class="agenda-item-information agenda-item-children-of-(?P<parent>\d+)"\s+data-agendaitemid="(?P<id>\d+)">'
     r'.*?name="hasChildren" value="(?P<kids>true|false)".*?<div class="form-check">(?P<text>.*?)</div>', re.S)
