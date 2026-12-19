@@ -155,6 +155,13 @@ def make_event(src, *, title, start, end=None, all_day=False, location="", url="
         location, cancelled = "", True
     elif CANCEL_LEAD.match(location or ""):
         location, cancelled = CANCEL_LEAD.sub("", location), True
+    elif NOTE_CANCELS.search(location or "") and not NOTE_CONDITIONAL.search(location):
+        # A sentence in the place field that says the meeting is off ("Agenda
+        # Review Meeting is canceled. Next meeting January 5"), as Spokane's
+        # city calendar writes it: not a place, so it moves to the note.
+        if not note:
+            note = location
+        location, cancelled = "", True
     if CANCEL_ONLY.match(note or ""):
         note = ""
     # Hosts often prefix the title ("Canceled: Board Work Session"); the site

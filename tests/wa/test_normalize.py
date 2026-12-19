@@ -782,3 +782,18 @@ def test_all_day_copy_of_a_timed_meeting_is_dropped():
     a = build.make_event(src, title="Downtown Advisory Committee", start=datetime(2027, 1, 19, 0, 1, tzinfo=tz))
     b = build.make_event(src, title="Downtown Advisory Committee", start=datetime(2027, 1, 19, 10, 0, tzinfo=tz))
     assert [e["start"] for e in build.merge_duplicates([a, b])] == ["2027-01-19T10:00:00-08:00"]
+
+
+def test_cancel_sentence_in_location():
+    # Spokane's city calendar writes the cancellation in the place field.
+    from datetime import datetime
+    src = {"id": "spokane", "name": "City of Spokane", "area": "Spokane", "homepage": "https://example.gov"}
+    when = datetime(2026, 12, 22, 15, 30, tzinfo=TZ)
+    loc = "Agenda Review Meeting is canceled. Next meeting January 5, 2027"
+    e = build.make_event(src, title="City Council Agenda Review Meeting", start=when, location=loc)
+    assert e["cancelled"] and e["location"] == "" and "January 5" in (e.get("note") or e.get("description") or "")
+    keep = build.make_event(src, title="City Council", start=when, location="Council Chambers, City Hall")
+    assert not keep["cancelled"] and keep["location"].startswith("Council Chambers")
+    cond = build.make_event(src, title="City Council", start=when,
+                            location="City Hall (if the meeting is cancelled, a notice is posted)")
+    assert not cond["cancelled"]
