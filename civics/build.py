@@ -2226,6 +2226,142 @@ def fetch_portland_events(src, start_day, end_day, tz):
             break  # the listing runs in date order, so the rest is past the window
     return events
 
+# --- Metro (Portland region): oregonmetro.gov events, plus Legistar ---
+#
+# Metro posts every public meeting (the Council, JPACT and MPAC, and its
+# advisory and oversight committees such as TPAC, MTAC and the supportive
+# housing oversight committee) as a dated event on oregonmetro.gov/events.
+# Legistar carries only the Council, JPACT and MPAC, and only once an agenda
+# is set, so in December 2026 it showed nothing while Metro's own site listed
+# JPACT on Jan. 21 and a dozen committee meetings. This reader takes the
+# website's Meetings list and keeps a Legistar copy wherever one exists,
+# since that copy has the agenda.
+
+METRO_EVENT = re.compile(r'<a[^>]+href="(?P<href>(?:https://www\.oregonmetro\.gov)?/events/(?P<slug>[\w-]+))"[^>]*>(?P<title>.*?)</a>', re.S)
+METRO_DAY = re.compile(r"\b(Jan|Feb|March|April|May|June|July|Aug|Sept?|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),\s+(\d{4})")
+METRO_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7, "aug": 8,
+                "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+# "9 a.m. to noon", "7:30 to 9:30 a.m.", "3 to 5 p.m.", "11 a.m. to 1 p.m."
+METRO_SPAN = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?m?\.?\s+to\s+(?:(noon)|(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?)", re.I)
+METRO_SKIP_WORDS = {"meeting", "meetings", "committee", "metro", "and", "the", "of", "on", "a", "for"}
+
+
+def metro_span(day, text, tz):
+    m = METRO_SPAN.search(text)
+    if not m:
+        return None, None
+    if m.group(4):
+        end_h, end_m, end_ap = 12, 0, "p"
+    else:
+        end_h, end_m, end_ap = int(m.group(5)), int(m.group(6) or 0), m.group(7).lower()
+    end_hour = end_h % 12 + (12 if end_ap == "p" else 0)
+    start_h, start_m = int(m.group(1)), int(m.group(2) or 0)
+    if m.group(3):
+        start_hour = start_h % 12 + (12 if m.group(3).lower() == "p" else 0)
+    else:
+        # The start shares the end's a.m./p.m. unless that would put it after
+        # the end ("11 to 1 p.m." starts at 11 a.m.).
+        start_hour = start_h % 12 + (12 if end_ap == "p" else 0)
+        if (start_hour, start_m) >= (end_hour, end_m):
+            start_hour -= 12
+    if not (0 <= start_hour < 24):
+        return None, None
+    start = datetime.combine(day, time(start_hour, start_m), tz)
+    end = datetime.combine(day, time(end_hour, end_m), tz)
+    return start, (end if end > start else None)
+
+
+def normalize_metro_events(src, page, tz):
+    """One event per item on oregonmetro.gov's events list. An item's date,
+    time, "canceled" mark and type come before its title link, and its
+    format and place after it."""
+    import html as htmllib
+    base = "https://www.oregonmetro.gov"
+    found = [m for m in METRO_EVENT.finditer(page) if m.group("slug") != "past"]
+    strip = lambda s: " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", s)).split())
+    events, seen = [], set()
+    for i, m in enumerate(found):
+        title, href = strip(m.group("title")), m.group("href")
+        if not title or href in seen:
+            continue
+        seen.add(href)
+        before = strip(page[found[i - 1].end() if i else 0: m.start()])
+        after = strip(page[m.end(): found[i + 1].start() if i + 1 < len(found) else len(page)])
+        # The words before this link that belong to this item: everything
+        # after the previous item's place, which ends at this item's badge
+        # or date.
+        mark = re.search(r"(?:\b(?:canceled|cancelled|registration required|postponed)\b\s*)*" + METRO_DAY.pattern, before, re.I)
+        own = before[mark.start():] if mark else before
+        if src.get("meetings_only", True) and not re.search(r"\bMeetings\b", own):
+            continue
+        d = METRO_DAY.search(own)
+        if not d:
+            continue
+        day = date(int(d.group(3)), METRO_MONTHS[d.group(1)[:3].lower()], int(d.group(2)))
+        start, end = metro_span(day, own[d.end():], tz)
+        nxt = METRO_DAY.search(after)
+        place_text = after[: nxt.start()] if nxt else after
+        place_text = re.sub(r"\b(?:canceled|cancelled|registration required|postponed)\b", "", place_text, flags=re.I)
+        place_text = re.sub(r"^\s*(?:Online and in person|In person|Online)\s*", "", place_text).strip()
+        online = re.search(r"\bOnline\b", after[: nxt.start()] if nxt else after) is not None
+        place = src.get("default_location", "") if place_text == "Metro Regional Center" else place_text
+        note = "Online" if online and not place else ("Online and in person" if online else "")
+        events.append(make_event(
+            src, title=title, start=start or datetime.combine(day, time(0, 0), tz), end=end,
+            all_day=start is None, location=place, note=note,
+            url=href if href.startswith("http") else base + href, uid=href,
+            cancelled=bool(re.search(r"\bcancell?ed\b", own, re.I))))
+    return events
+
+
+def metro_same_meeting(a, b):
+    """A website event and a Legistar event are the same meeting when they
+    start at the same minute and share a word of the body's name."""
+    if a["start"] != b["start"]:
+        return False
+    words = lambda e: set(re.findall(r"[a-z]+", e["title"].lower())) - METRO_SKIP_WORDS
+    wa, wb = words(a), words(b)
+    if "jpact" in wa | wb or "mpac" in wa | wb:
+        acr = {"jpact": {"joint", "policy", "transportation"}, "mpac": {"policy", "advisory"}}
+        for k, v in acr.items():
+            if k in wa: wa |= v
+            if k in wb: wb |= v
+    return bool(wa & wb)
+
+
+def fetch_metro_events(src, start_day, end_day, tz):
+    url = src.get("url", "https://www.oregonmetro.gov/events")
+    params = dict(src.get("params") or {"type[226]": "226"})
+    site, seen, site_error = [], set(), None
+    try:
+        for n in range(int(src.get("pages", 8))):
+            page = get(url, {**params, **({"page": n} if n else {})}).text
+            batch = [e for e in normalize_metro_events(src, page, tz) if e["id"] not in seen]
+            if not batch:
+                break
+            seen.update(e["id"] for e in batch)
+            site += batch
+            if max(e["start"][:10] for e in batch) > end_day.isoformat():
+                break  # the list runs in date order
+    except Exception as exc:
+        site_error = exc
+    site = [e for e in site if start_day.isoformat() <= e["start"][:10] <= end_day.isoformat()]
+    legistar, legistar_error = [], None
+    if src.get("client"):
+        try:
+            legistar = fetch_legistar(src, start_day, end_day, tz)
+        except Exception as exc:
+            legistar_error = exc
+    # Either list stands on its own; only both failing is a failure.
+    if site_error and (legistar_error or not src.get("client")):
+        raise site_error
+    for name, exc in (("website", site_error), ("Legistar", legistar_error)):
+        if exc:
+            print(f"[info] {src['id']}: {name} not read: {exc}", file=sys.stderr)
+    kept = [e for e in site if not any(metro_same_meeting(e, l) for l in legistar)]
+    return sorted(legistar + kept, key=lambda e: e["start"])
+
+
 # --- Agendas posted as Word-made PDFs on a list page (Gem County) ---
 
 PDF_DAY = re.compile(r"DATE:\s*(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday),\s*([A-Z][a-z]+ \d{1,2}, \d{4})")
@@ -3110,7 +3246,7 @@ CONNECTORS = {"legistar": fetch_legistar, "civicclerk": fetch_civicclerk, "ics":
               "evo": fetch_evo, "revize": fetch_revize, "agendacenter": fetch_agendacenter,
               "canyon_agenda": fetch_canyon_agenda, "jevents": fetch_jevents,
               "drupal_meetings": fetch_drupal_meetings, "pdf_agendas": fetch_pdf_agendas,
-              "portland_events": fetch_portland_events,
+              "portland_events": fetch_portland_events, "metro_events": fetch_metro_events,
               "next_meeting": fetch_next_meeting, "ada_agendas": fetch_ada_agendas,
               "escribe": fetch_escribe, "simbli": fetch_simbli,
               "notice_page": fetch_notice_page, "oregon_legislature": fetch_oregon_legislature,
