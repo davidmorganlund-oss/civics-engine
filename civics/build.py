@@ -129,6 +129,18 @@ def web_url(url) -> str:
     return url if re.match(r"https?://\S+$", url, re.I) else ""
 
 
+def strip_leading_symbols(text):
+    """Drop emoji and decorative symbols at the start ("📋", "★", "•")."""
+    import unicodedata
+    i = 0
+    while i < len(text) and (unicodedata.category(text[i]) in ("So", "Sk", "Cf", "Mn", "Zs") or text[i] in "*•·"):
+        i += 1
+    return text[i:]
+
+
+LEAD_CLOCK = re.compile(r"^\s*(\d{1,2}(?::\d{2})?\s*[ap]\.?m\.?)\s*[-–:]?\s*(?=[^\d\s])", re.I)
+
+
 def make_event(src, *, title, start, end=None, all_day=False, location="", url="",
                agenda_url="", note="", uid="", category="", area="", cancelled=False):
     # A stable ID for the event: the same inputs must give the same ID every
@@ -153,6 +165,20 @@ def make_event(src, *, title, start, end=None, all_day=False, location="", url="
     # "Council Meeting - 08 Dec 2026 @ 6:00PM", "Workshop of November 16, 2026",
     # "2026.11.10 City Council Meeting", "Civil Service Commission 11/12/26".
     title = DATE_IN_TITLE.sub("", title).strip(" -–,") or title
+    # A leading symbol or emoji ("📋Sprague/Lamont School Board Meeting").
+    title = strip_leading_symbols(title) or title
+    # A note in parentheses that only points to the host's website ("City
+    # Council meeting (Verify meetings ... on our website at www.scappoose.gov.)").
+    title = re.sub(r"\s*\([^)]*?(?:www\.|https?://|\bwebsite\b)[^)]*\)?\s*$", "", title, flags=re.I) or title
+    # An untimed calendar entry whose title starts with its time ("5pm
+    # Council meeting - rescheduled from 1/14") is a timed meeting.
+    lead = LEAD_CLOCK.match(title) if all_day else None
+    if lead and parse_clock(lead.group(1)) and not re.match(r"[-–:\s]*\d", title[lead.end(1):]):
+        start = datetime.combine(start.date(), parse_clock(lead.group(1)), start.tzinfo)
+        end, all_day, title = None, False, title[lead.end():]
+    # 12:01 AM is what some calendars store for "no time given".
+    if not all_day and (start.hour, start.minute) == (0, 1):
+        start, end, all_day = start.replace(minute=0), None, True
     # Some calendars put HTML or stray separators in the location field.
     location = re.sub(r"<[^>]+>", " ", location or "")
     location = re.sub(r"^[\s\-–,]+|[\s\-–,]+$", "", " ".join(location.split()))
@@ -1738,8 +1764,10 @@ def fetch_iqm2_calendar(src, start_day, end_day, tz):
 
 BOARDBOOK = "https://meetings.boardbook.org"
 BOARDBOOK_ROW = re.compile(
-    r"<tr class=\"[^\"]*row-for-[^\"]*\">\s*<td>\s*<div>\s*(?P<day>[A-Z][a-z]+ \d{1,2}, \d{4}) at "
-    r"(?P<clock>\d{1,2}:\d{2} [AP]M)\s*-\s*(?P<title>.*?)</div>(?P<rest>.*?)</tr>", re.S)
+    r"<tr class=\"[^\"]*row-for-[^\"]*\">\s*<td>\s*<div>\s*(?P<day>[A-Z][a-z]+ \d{1,2}, \d{4})"
+    # Usually "December 1, 2026 at 6:30 PM - ..."; some boards write a note
+    # first ("December 21, 2026 The doors will open at 6:15pm - ...").
+    r"(?: at|[^<\-]{0,80}?\bat) (?P<clock>\d{1,2}:\d{2}\s?[AaPp][Mm])\s*-\s*(?P<title>.*?)</div>(?P<rest>.*?)</tr>", re.S)
 BOARDBOOK_ITEM = re.compile(
     r'<tr class="agenda-item-information agenda-item-children-of-(?P<parent>\d+)"\s+data-agendaitemid="(?P<id>\d+)">'
     r'.*?name="hasChildren" value="(?P<kids>true|false)".*?<div class="form-check">(?P<text>.*?)</div>', re.S)
@@ -3446,7 +3474,12 @@ def merge_duplicates(events):
             best[key] = e
         elif detail(e) > detail(best[key]):
             best[key] = e
-    return [best[k] for k in order]
+    kept = [best[k] for k in order]
+    # An all-day copy of a meeting the host also lists with a time that day
+    # (a placeholder entry) adds nothing.
+    timed = {(frozenset(re.findall(r"[a-z0-9]+", e["title"].lower())), e["start"][:10]) for e in kept if not e["all_day"]}
+    return [e for e in kept if not (e["all_day"] and
+            (frozenset(re.findall(r"[a-z0-9]+", e["title"].lower())), e["start"][:10]) in timed)]
 
 
 def source_category(src):

@@ -751,3 +751,34 @@ def test_recess_is_not_a_meeting():
     assert build.is_cancelled("No Council Meeting")
     assert not build.is_cancelled("Executive Session / Recess")
     assert not build.is_cancelled("Planning Commission")
+
+
+def test_titles_and_times_tidied_in_make_event():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("America/Los_Angeles")
+    src = {"id": "x", "name": "X", "area": "X", "county": "Lincoln"}
+    day = datetime(2027, 1, 13, 0, 0, tzinfo=tz)
+    e = build.make_event(src, title="📋Sprague/Lamont School Board Meeting", start=day.replace(hour=19))
+    assert e["title"] == "Sprague/Lamont School Board Meeting"
+    e = build.make_event(src, title="City Council meeting (Verify meetings, get virtual meeting details, and more "
+                         "meeting information can be found on our website at www.scappoos", start=day.replace(hour=19))
+    assert e["title"] == "City Council meeting"
+    e = build.make_event(src, title="5pm Council meeting - rescheduled from 1/14", start=day, all_day=True)
+    assert e["title"] == "Council meeting - rescheduled from 1/14"
+    assert e["start"] == "2027-01-13T17:00:00-08:00" and not e["all_day"]
+    e = build.make_event(src, title="Downtown Advisory Committee", start=day.replace(minute=1))
+    assert e["all_day"] and e["start"] == "2027-01-13T00:00:00-08:00"
+    e = build.make_event(src, title="8am-5pm Office Closure", start=day, all_day=True)
+    assert e["all_day"] and e["title"] == "8am-5pm Office Closure"
+    assert build.make_event(src, title="Board (Regular Meeting)", start=day.replace(hour=9))["title"] == "Board (Regular Meeting)"
+
+
+def test_all_day_copy_of_a_timed_meeting_is_dropped():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("America/Los_Angeles")
+    src = {"id": "longview", "name": "Longview", "area": "Longview", "county": "Cowlitz"}
+    a = build.make_event(src, title="Downtown Advisory Committee", start=datetime(2027, 1, 19, 0, 1, tzinfo=tz))
+    b = build.make_event(src, title="Downtown Advisory Committee", start=datetime(2027, 1, 19, 10, 0, tzinfo=tz))
+    assert [e["start"] for e in build.merge_duplicates([a, b])] == ["2027-01-19T10:00:00-08:00"]
