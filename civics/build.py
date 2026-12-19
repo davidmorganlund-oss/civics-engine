@@ -2062,9 +2062,10 @@ AC_ROW = re.compile(r'aria-label="Agenda for ([A-Z][a-z]+ \d{1,2}, \d{4})".*?hre
 def normalize_agendacenter(src, page, tz):
     import html as htmllib
     base = src["site"].rstrip("/")
-    m = re.search(rf'id="category-panel-{src["category"]}"(.*?)(?:id="category-panel-\d+"|$)', page, re.S)
+    panel = src.get("agenda_category", src.get("category"))
+    m = re.search(rf'id="category-panel-{panel}"(.*?)(?:id="category-panel-\d+"|$)', page, re.S)
     if not m:
-        raise ValueError(f"agenda category {src['category']} not found")
+        raise ValueError(f"agenda category {panel} not found")
     clock = parse_clock(src.get("time", "")) if src.get("time") else None
     events = []
     for day, href, title in AC_ROW.findall(m.group(1)):
@@ -2710,7 +2711,7 @@ def normalize_notice_page(src, page, tz):
         title = f"{src.get('meeting_title', 'Board of Trustees')}: {kind.strip().title()}"
         events.append(make_event(src, title=title, start=datetime.combine(d, parse_clock(clock), tz), url=src["page"],
                                  agenda_url=agendas[i] if i < len(agendas) else "", location=place.strip(),
-                                 category=src.get("category", ""), uid=day + kind))
+                                 category=source_category(src), uid=day + kind))
     return events
 
 
@@ -3448,6 +3449,14 @@ def merge_duplicates(events):
     return [best[k] for k in order]
 
 
+def source_category(src):
+    """A source's "category" setting as an event category. Agenda Center
+    sources use "category" for the CivicPlus category number (category: 2),
+    which is not a category of meeting, so a number is ignored here."""
+    c = src.get("category")
+    return c if isinstance(c, str) and c.strip() and not c.strip().isdigit() else ""
+
+
 def apply_source_rules(src, events):
     """Per-source tidying set in sources.yml.
 
@@ -3471,10 +3480,10 @@ def apply_source_rules(src, events):
     if src.get("force_category"):
         for e in events:
             e["category"] = src["force_category"]
-    if src.get("category"):
+    if source_category(src):
         for e in events:
             if e["category"] != "hearing":
-                e["category"] = src["category"]
+                e["category"] = source_category(src)
     if src.get("default_category"):
         for e in events:
             if e["category"] == "other":
