@@ -1135,3 +1135,18 @@ def test_checks_report_skipped_rows():
     lines = checks.sanity([], status, {"sources": []})
     assert any(line.startswith("- Skipped rows: `boise-council-iqm2`") and "meeting 3" in line for line in lines)
 
+
+
+def test_agenda_center_number_is_not_a_meeting_category():
+    # Agenda Center sources use "category" for the CivicPlus category number;
+    # Jerome County's meetings showed category 2 and dropped out of the
+    # Councils filter (December 2026).
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("America/Boise")
+    src = {"id": "jerome-county", "name": "Jerome County", "area": "countywide", "county": "Jerome", "category": 2}
+    ev = [build.make_event(src, title="Commissioners Meeting", start=datetime(2026, 12, 21, 9, 0, tzinfo=tz), category="council")]
+    assert build.apply_source_rules(src, ev)[0]["category"] == "council"
+    assert build.apply_source_rules({**src, "category": "3"}, ev)[0]["category"] == "council"
+    assert build.apply_source_rules({**src, "category": "school"}, ev)[0]["category"] == "school"
+    assert build.source_category({"category": 2}) == "" and build.source_category({"category": "library"}) == "library"
