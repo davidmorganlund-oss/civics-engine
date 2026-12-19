@@ -887,3 +887,15 @@ def test_regular_schedule_fills_in_behind_postings():
     assert got == [("2026-12-01", "Regular Meeting", False), ("2026-12-15", "Board meeting", True)]
     assert [e["category"] for e in out if e.get("regular")] == ["school"]
     assert build.with_regular_schedule({**src, "regular_schedule": None}, posted, date(2026, 11, 24), date(2027, 1, 23), tz) == posted
+
+
+def test_no_meeting_notices_with_longer_names():
+    # Spokane County's CivicClerk posts its holiday breaks as calendar entries.
+    for title in ("There will be no BoCC Board Briefing Meeting",
+                  "There will be no BoCC Regular Legislative Session Meeting",
+                  "There will be no BoCC Strategic Planning Meeting - President's Day Holiday",
+                  "The Board will not meet", "No Council Meeting"):
+        assert build.is_cancelled(title), title
+    for title in ("Board Briefing Meeting", "Executive Session / Recess", "Notice of Public Hearing",
+                  "Know Your Rights Session", "No Parking Zone hearing"):
+        assert not build.is_cancelled(title), title

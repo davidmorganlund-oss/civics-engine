@@ -55,6 +55,7 @@
     noBills: 'Ninguna agenda de comité incluye proyectos de ley en este momento. Las audiencias de proyectos de ley aparecerán aquí cuando la Legislatura las programe, sobre todo durante la sesión que empieza cada enero.',
     noMatch: 'Ninguna reunión de comité próxima coincide. Pruebe otra palabra u otro tema, o vuelva a revisar cuando los comités publiquen sus agendas.',
     noneDay: function (today) { return 'No hay reuniones de comités programadas ' + (today ? 'hoy' : 'en este día') + '.'; },
+    noneAll: 'Todavía no hay reuniones de comités programadas.',
     between: ' ' + (LEG.between_es || 'Entre sesiones, los comités se reúnen solo unos pocos días al mes.'),
     topicAll: function (t) { return t + ': todas las próximas'; }, allMeetings: 'Todas las próximas reuniones de comités',
     refreshed: 'Actualizado el ', failed: 'La lista de reuniones no se cargó. Actualice la página o consulte el calendario de comités de la Legislatura en ' + (LEG.schedule_label || 'su sitio') + ' (en inglés).'
@@ -71,6 +72,7 @@
     noBills: 'No committee agenda lists bills right now. Bill hearings show up here once the Legislature schedules them, mostly during the session that starts each January.',
     noMatch: 'No upcoming committee meetings match. Try another word or topic, or check back as committees post their agendas.',
     noneDay: function (today) { return 'No committee meetings are scheduled ' + (today ? 'today' : 'on this day') + '.'; },
+    noneAll: 'No committee meetings are scheduled yet.',
     between: ' ' + (LEG.between || 'Between sessions, committees meet only a few days a month.'),
     topicAll: function (t) { return t + ': all upcoming'; }, allMeetings: 'All upcoming committee meetings',
     refreshed: 'Last refreshed ', failed: 'The meeting list didn’t load. Refresh the page, or see the Legislature’s committee schedule at ' + (LEG.schedule_label || 'its website') + '.'
@@ -298,7 +300,7 @@
       return S.noBills;
     }
     if (filtering()) return S.noMatch;
-    var msg = S.noneDay(state.day === t);
+    var msg = state.day === 'all' ? S.noneAll : S.noneDay(state.day === t);
     if (t < SESSION_START) msg += S.between;
     return msg;
   }
