@@ -328,3 +328,11 @@ noscript .empty a { font-weight: 600; }
 .event ul.plain li { overflow-wrap: anywhere; }
 .recent { padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; }
 .cancelled-toggle { margin-top: 4px; }
+/* Bills we're following (Legislature page, data/bills.json) */
+.following { margin-bottom: 32px; }
+.following-note { margin: 4px 0 12px; }
+.event.follow .what { flex-basis: 100%; }
+.follow-id { margin-right: 6px; }
+.follow .latest { color: var(--ink); }
+.follow .next { font-weight: 600; }
+.tag.fresh { background: var(--accent-soft); color: var(--accent-ink); }
