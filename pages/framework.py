@@ -451,6 +451,14 @@ class Site:
 
 <div class="wrap layout">
   <main class="main" id="hearings">
+    <section class="following" id="following" aria-labelledby="following-heading" hidden>
+      <div class="heading">
+        <h2 id="following-heading">{"Proyectos de ley que seguimos" if es else "Bills we’re following"}</h2>
+        <span id="following-count"></span>
+      </div>
+      <p class="muted following-note">{"Seguir un proyecto de ley no significa que lo apoyemos ni que nos opongamos. La descripción y las acciones vienen de la Legislatura, en inglés." if es else "Following a bill doesn’t mean we support or oppose it. Each description and action comes from the Legislature."}</p>
+      <div class="list" id="following-list"></div>
+    </section>
     <div class="heading">
       <h2 id="day-heading">{"Reuniones de comités" if es else "Committee meetings"}</h2>
       <span id="day-count"></span>

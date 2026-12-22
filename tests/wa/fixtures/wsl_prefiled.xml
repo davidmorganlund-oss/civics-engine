@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ArrayOfLegislationInfo xmlns="http://WSLWebServices.leg.wa.gov/">
+  <LegislationInfo><Biennium>2027-28</Biennium><BillId>HB 1117</BillId><BillNumber>1117</BillNumber></LegislationInfo>
+  <LegislationInfo><Biennium>2027-28</Biennium><BillId>SHB 1122</BillId><BillNumber>1122</BillNumber></LegislationInfo>
+  <LegislationInfo><Biennium>2027-28</Biennium><BillId>SB 5013</BillId><BillNumber>5013</BillNumber></LegislationInfo>
+</ArrayOfLegislationInfo>

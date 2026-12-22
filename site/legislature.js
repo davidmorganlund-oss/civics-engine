@@ -393,7 +393,89 @@
     });
   }
 
+  // Bills we're following: data/bills.json, written each night by the
+  // engine's civics/bills.py from the site's pipeline/bills.yml. Hidden when
+  // the site follows no bills.
+  var F = ES ? {
+    count: function (n) { return n + (n === 1 ? ' proyecto de ley' : ' proyectos de ley'); },
+    latest: 'Lo último: ', by: 'Patrocinador principal: ', notYet: 'Los detalles aparecerán cuando la Legislatura lo publique.',
+    hearing: 'Audiencia pública programada', updated: function (d) { return 'Actualizado ' + d; },
+    page: 'Página del proyecto (en inglés)', meetings: 'Ver sus reuniones', contact: 'Contacte a sus legisladores',
+    now: function (v) { return 'Versión actual: ' + v; }
+  } : {
+    count: function (n) { return n + (n === 1 ? ' bill' : ' bills'); },
+    latest: 'Latest: ', by: 'Prime sponsor: ', notYet: 'Details show here once the Legislature posts it.',
+    hearing: 'Public hearing scheduled', updated: function (d) { return 'Updated ' + d; },
+    page: 'Bill page', meetings: 'See its meetings', contact: 'Contact your legislators',
+    now: function (v) { return 'Now ' + v; }
+  };
+  function shortDate(key) {
+    return key ? new Date(key + 'T12:00:00').toLocaleDateString(LOCALE, { month: 'short', day: 'numeric' }) : '';
+  }
+  function followCard(b) {
+    var art = el('article', 'event follow');
+    var what = el('div', 'what');
+    var tags = el('div', 'tag-row');
+    var next = (b.next || []).filter(function (m) { return m.start.slice(0, 10) >= todayKey(); });
+    if (next.some(function (m) { return /public hearing/i.test(m.kind || ''); })) tags.appendChild(el('span', 'tag open', F.hearing));
+    if (b.changed && b.changed >= addDays(todayKey(), -6)) tags.appendChild(el('span', 'tag fresh', F.updated(shortDate(b.changed))));
+    if (tags.childNodes.length) what.appendChild(tags);
+    var h = el('h3');
+    var href = safeUrl(b.url);
+    var id = el(href ? 'a' : 'span', 'follow-id', b.id);
+    if (href) { id.href = href; id.rel = 'noopener'; if (ES) id.hreflang = 'en'; }
+    h.appendChild(id);
+    if (b.title) h.appendChild(document.createTextNode(b.title));
+    what.appendChild(h);
+    if (b.long && b.long !== b.title) what.appendChild(el('p', 'meta', b.long));
+    if (!b.title) what.appendChild(el('p', 'meta', F.notYet));
+    if (b.sponsor) what.appendChild(el('p', 'meta', F.by + b.sponsor));
+    if (b.action) {
+      var latest = el('p', 'latest');
+      latest.appendChild(el('strong', null, F.latest));
+      latest.appendChild(document.createTextNode(b.action + (b.action_date ? ' (' + shortDate(b.action_date) + ')' : '')));
+      what.appendChild(latest);
+    }
+    if (b.version && b.id && b.version.replace(/\s+/g, '') !== b.id.replace(/\s+/g, '')) what.appendChild(el('p', 'meta', F.now(b.version)));
+    next.slice(0, 2).forEach(function (m) {
+      var p = parts(m.start);
+      what.appendChild(el('p', 'next', (kindLabel(m.kind) || S.committee) + ' · ' + shortDay(p.key) + ', ' + clock(p) + ' · ' + m.committee));
+    });
+    var actions = el('div', 'actions');
+    if (href) { var a = el('a', null, F.page); a.href = href; a.rel = 'noopener'; if (ES) a.hreflang = 'en'; actions.appendChild(a); }
+    var see = el('a', null, F.meetings);
+    see.href = '?q=' + encodeURIComponent(b.id);
+    see.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      state.q = b.id; state.day = 'all'; $('bill').value = b.id;
+      update();
+      $('day-heading').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    actions.appendChild(see);
+    var reps = el('a', null, F.contact); reps.href = 'reps.html'; actions.appendChild(reps);
+    what.appendChild(actions);
+    art.appendChild(what);
+    return art;
+  }
+  function loadFollowing() {
+    var box = $('following');
+    if (!box) return;
+    fetch(BASE + 'data/bills.json').then(function (r) {
+      if (!r.ok) throw new Error('no bills.json');
+      return r.json();
+    }).then(function (data) {
+      var bills = data.bills || [];
+      if (!bills.length) return;
+      var list = $('following-list');
+      list.textContent = '';
+      bills.forEach(function (b) { list.appendChild(followCard(b)); });
+      $('following-count').textContent = F.count(bills.length);
+      box.hidden = false;
+    }).catch(function () { /* no bills followed: the section stays hidden */ });
+  }
+
   var note = $('session-note');
   if (note && SESSION_START && todayKey() >= SESSION_START) note.hidden = true;
   start();
+  loadFollowing();
 })();
