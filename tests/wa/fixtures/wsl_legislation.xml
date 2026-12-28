@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ArrayOfLegislation xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns="http://WSLWebServices.leg.wa.gov/">
+  <Legislation>
+    <Biennium>2027-28</Biennium>
+    <BillId>HB 1117</BillId>
+    <BillNumber>1117</BillNumber>
+    <ShortLegislationType><ShortLegislationType>B</ShortLegislationType><LongLegislationType>Bill</LongLegislationType></ShortLegislationType>
+    <OriginalAgency>House</OriginalAgency>
+    <Active>true</Active>
+    <RequestedByGovernor>false</RequestedByGovernor>
+    <RequestedByBudgetCommittee>false</RequestedByBudgetCommittee>
+    <RequestedByDepartment>false</RequestedByDepartment>
+    <RequestedByOther>false</RequestedByOther>
+    <ShortDescription>DOC disciplinary procedures</ShortDescription>
+    <IntroducedDate>2027-01-11T00:00:00</IntroducedDate>
+    <CurrentStatus>
+      <BillId>HB 1117</BillId>
+      <HistoryLine>First reading, referred to Community Safety.</HistoryLine>
+      <ActionDate>2027-01-11T00:00:00</ActionDate>
+      <AmendedByOppositeBody>false</AmendedByOppositeBody>
+      <Status>H Community Safety</Status>
+    </CurrentStatus>
+    <Sponsor>(Peterson)</Sponsor>
+    <PrimeSponsorID>20755</PrimeSponsorID>
+    <LongDescription>Establishing uniform policies and procedures within department of corrections facilities relating to disciplinary proceedings and administrative segregation.</LongDescription>
+    <Companions><Companion><Biennium>2027-28</Biennium><BillId>SB 5140</BillId></Companion></Companions>
+  </Legislation>
+  <Legislation>
+    <Biennium>2027-28</Biennium>
+    <BillId>SHB 1117</BillId>
+    <BillNumber>1117</BillNumber>
+    <Active>true</Active>
+    <RequestedByGovernor>false</RequestedByGovernor>
+    <RequestedByBudgetCommittee>false</RequestedByBudgetCommittee>
+    <RequestedByDepartment>true</RequestedByDepartment>
+    <RequestedByOther>false</RequestedByOther>
+    <ShortDescription>DOC disciplinary procedures</ShortDescription>
+    <IntroducedDate>2027-01-11T00:00:00</IntroducedDate>
+    <CurrentStatus>
+      <BillId>SHB 1117</BillId>
+      <HistoryLine>CSPS - Majority; 1st substitute bill be substituted, do pass.</HistoryLine>
+      <ActionDate>2027-01-29T00:00:00</ActionDate>
+      <Status>H Rules R</Status>
+    </CurrentStatus>
+    <Sponsor>(Peterson)</Sponsor>
+    <LongDescription>Establishing uniform policies and procedures within department of corrections facilities relating to disciplinary proceedings and administrative segregation.</LongDescription>
+  </Legislation>
+</ArrayOfLegislation>

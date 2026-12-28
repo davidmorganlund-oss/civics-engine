@@ -21,6 +21,11 @@ Everything else lives here, so a fix made once reaches all three sites.
   and writes the events, status, subscribable calendars and "what's new" feeds
 - `civics/alerts.py`: opens and closes the GitHub issues for failing, quiet or
   out-of-date calendars
+- `civics/bills.py`: "Bills we're following". Reads the site's `pipeline/bills.yml`,
+  checks each bill with the Legislature every night (Washington now; Oregon's
+  reader is written but no Oregon list exists yet; Idaho has none), writes
+  `site/data/bills.json` for the Legislature page, and with `alert` posts what
+  moved to a weekly GitHub issue
 - `civics/checks.py`: nightly data checks and the Monday link check
 - `civics/state.py`: loads the site's `state.yml`
 - `pages/framework.py`: the shared page builder. Each site's `tools/pages/gen.py`
